@@ -1,0 +1,721 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { parseChordPro } from './core/parser'
+import { transposeChord } from './core/transpose'
+import { CHORD_GROUPS, getChordVoicings } from './core/chordDict'
+import { downloadTextFile, parseImportedSong, sanitizeFilename, serializeSong } from './core/fileFormat'
+import { parseSongBackup, serializeSongBackup } from './core/songBackup'
+import { ChordDiagram } from './components/Diagram/ChordDiagram'
+import { useSongStore } from './store/useSongStore'
+import { usePlayerStore } from './store/usePlayerStore'
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
+import { useAutoScroll } from './hooks/useAutoScroll'
+import { YoutubePlayer } from './components/YoutubePlayer/YoutubePlayer'
+import { cancelAnalysisJob, clearAnalysisCache, getAnalysisJob, startAnalysis, startLocalAnalysis, updateYtdlp } from './services/analysisApi'
+import type { AnalysisJob } from './types/api'
+import type { Song } from './types/song'
+import { SyncModal } from './components/Sync/SyncModal'
+import { WindowControls } from './components/WindowControls'
+import { fetchRemoteSongs, sendRemoteSongs } from './services/syncApi'
+import { mergeSongList } from './core/syncMerge'
+import { songDb } from './db/songDb'
+
+const initialSong: Song = {
+  id: 'demo',
+  title: 'サンプル譜面',
+  artist: '',
+  originalKey: 'C',
+  currentTranspose: 0,
+  capo: 0,
+  bpm: 120,
+  scrollSpeedMultiplier: 1,
+  chordProContent:
+    '{comment: Intro}\n[ C ] [ G ] [ Am ] [ F ]\n{time: 45.2}[C]白く濁った[G/B]空の先へ[Am7]進む[F]よう',
+  revision: 1,
+  deviceId: 'local',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+}
+
+function App() {
+  const { songs, selectedId, load, saveSong, createSong, select, deleteSong } = useSongStore()
+  const {
+    isPlaying,
+    scrollSpeedMultiplier,
+    togglePlaying,
+    adjustMultiplier,
+    setMultiplier,
+  } = usePlayerStore()
+  const [song, setSong] = useState<Song>(initialSong)
+  const [mode, setMode] = useState<'edit' | 'view' | 'split'>('edit')
+  const [seekTimestamp, setSeekTimestamp] = useState<number>()
+  const [selectedChord, setSelectedChord] = useState<string>()
+  const [voicingIndex, setVoicingIndex] = useState(0)
+  const [statusMessage, setStatusMessage] = useState('')
+  const [analysisJob, setAnalysisJob] = useState<AnalysisJob>()
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [syncUrl, setSyncUrl] = useState('')
+  const [syncStatus, setSyncStatus] = useState('')
+  const [pendingBackup, setPendingBackup] = useState<Song[]>()
+  const [restoring, setRestoring] = useState(false)
+  const [fileMenuOpen, setFileMenuOpen] = useState(false)
+  const [rightPaneOpen, setRightPaneOpen] = useState(true)
+  const [audioFile, setAudioFile] = useState<File>()
+  const [audioUrl, setAudioUrl] = useState<string>()
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const audioInputRef = useRef<HTMLInputElement>(null)
+  const backupInputRef = useRef<HTMLInputElement>(null)
+  const viewerRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    void load().catch((error: unknown) => {
+      setStatusMessage(error instanceof Error ? `譜面の読み込みに失敗しました: ${error.message}` : '譜面の読み込みに失敗しました')
+    })
+  }, [load])
+
+  useEffect(() => {
+    if (!audioFile) {
+      setAudioUrl(undefined)
+      return
+    }
+    const url = URL.createObjectURL(audioFile)
+    setAudioUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [audioFile])
+
+  useEffect(() => {
+    if (!selectedId) return
+    const selected = songs.find((item) => item.id === selectedId)
+    if (selected) {
+      setSong(selected)
+      setMultiplier(selected.scrollSpeedMultiplier)
+    }
+  }, [selectedId, songs, setMultiplier])
+
+  useEffect(() => {
+    setMultiplier(song.scrollSpeedMultiplier)
+  }, [setMultiplier])
+
+  useEffect(() => {
+    if (!analysisJob || !['queued', 'running'].includes(analysisJob.status)) return
+
+    const timer = window.setInterval(() => {
+      void getAnalysisJob(analysisJob.id)
+        .then((job) => {
+          setAnalysisJob(job)
+          if (job.status === 'completed' && job.result) {
+            setSong((current) => ({
+              ...current,
+              title: job.result?.title || current.title,
+              artist: job.result?.artist || current.artist,
+              originalKey: job.result?.key || current.originalKey,
+              bpm: job.result?.bpm || current.bpm,
+              chordProContent: job.result?.chordPro
+                ? `${current.chordProContent.trim()}\n\n${job.result.chordPro}`
+                : current.chordProContent,
+            }))
+            setStatusMessage('YouTube解析が完了しました')
+          } else if (job.status === 'failed') {
+            setStatusMessage(job.error?.message ?? 'YouTube解析に失敗しました')
+          }
+        })
+        .catch((error: unknown) => {
+          setStatusMessage(error instanceof Error ? error.message : 'ジョブ取得に失敗しました')
+        })
+    }, 1500)
+
+    return () => window.clearInterval(timer)
+  }, [analysisJob])
+
+  const lines = useMemo(
+    () => parseChordPro(song.chordProContent),
+    [song.chordProContent],
+  )
+
+  const updateSong = (patch: Partial<Song>) => {
+    setSong((current) => ({ ...current, ...patch }))
+  }
+
+  const save = async () => {
+    const songToSave = { ...song, scrollSpeedMultiplier }
+    setSong(songToSave)
+    setStatusMessage('')
+    try {
+      if (songs.some((item) => item.id === song.id)) await saveSong(songToSave)
+      else await createSong(songToSave)
+      setStatusMessage('譜面を保存しました')
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? `譜面の保存に失敗しました: ${error.message}` : '譜面の保存に失敗しました')
+    }
+  }
+
+  const exportSong = (exportExtension: 'cho' | 'txt') => {
+    downloadTextFile(
+      `${sanitizeFilename(song.title)}.${exportExtension}`,
+      serializeSong(song),
+    )
+    setStatusMessage(`${exportExtension.toUpperCase()}形式でダウンロードしました`)
+  }
+
+  const exportBackup = async () => {
+    try {
+      const songs = await songDb.songs.toArray()
+      downloadTextFile('chord-sheet-backup.json', serializeSongBackup(songs))
+      setStatusMessage(`${songs.length}件の譜面データをバックアップしました`)
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? `バックアップに失敗しました: ${error.message}` : 'バックアップに失敗しました')
+    }
+  }
+
+  const readBackup = async (file: File) => {
+    try {
+      setStatusMessage('')
+      setPendingBackup(parseSongBackup(await file.text()))
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'バックアップの読み込みに失敗しました')
+    }
+  }
+
+  const restoreBackup = async (replace: boolean) => {
+    if (!pendingBackup || restoring) return
+    const warning = replace
+      ? '現在のすべての譜面をバックアップの内容で置き換えます。未保存の編集内容も失われます。続けますか？'
+      : 'バックアップの譜面をコピーとして追加します。未保存の編集内容は失われます。続けますか？'
+    if (!window.confirm(warning)) return
+    setRestoring(true)
+    try {
+      const restored = replace ? pendingBackup : pendingBackup.map((item) => ({ ...item, id: crypto.randomUUID() }))
+      await songDb.transaction('rw', songDb.songs, async () => {
+        if (replace) await songDb.songs.clear()
+        await songDb.songs.bulkAdd(restored)
+      })
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? `復元に失敗しました: ${error.message}` : '復元に失敗しました')
+      setRestoring(false)
+      return
+    }
+    useSongStore.setState({ selectedId: undefined })
+    setSong(initialSong)
+    setPendingBackup(undefined)
+    try {
+      await load()
+      setStatusMessage(`${pendingBackup.length}件の譜面データを復元しました`)
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? `復元は完了しましたが、一覧の更新に失敗しました: ${error.message}` : '復元は完了しましたが、一覧の更新に失敗しました')
+    } finally {
+      setRestoring(false)
+    }
+  }
+
+  const copySong = async () => {
+    const text = serializeSong(song)
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const textarea = document.createElement('textarea')
+      textarea.value = text
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      const copied = document.execCommand('copy')
+      textarea.remove()
+      if (!copied) {
+        setStatusMessage('クリップボードへのコピーに失敗しました')
+        return
+      }
+    }
+    setStatusMessage('クリップボードにコピーしました')
+  }
+
+  const importSong = async (file: File) => {
+    try {
+      const text = await file.text()
+      setSong((current) => ({
+        ...parseImportedSong(text, current),
+        id: crypto.randomUUID(),
+        revision: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }))
+      setStatusMessage(`${file.name} を読み込みました`)
+    } catch {
+      setStatusMessage('ファイルの読み込みに失敗しました')
+    }
+  }
+
+  const startYouTubeAnalysis = async () => {
+    if (!song.youtubeUrl) {
+      setStatusMessage('YouTube URLを入力してください')
+      return
+    }
+    try {
+      const response = await startAnalysis(song.youtubeUrl)
+      setAnalysisJob({
+        id: response.jobId,
+        videoId: '',
+        status: 'queued',
+        progress: 0,
+      })
+      setStatusMessage('YouTube解析ジョブを開始しました')
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : '解析開始に失敗しました')
+    }
+  }
+
+  const cancelYouTubeAnalysis = async () => {
+    if (!analysisJob) return
+    try {
+      await cancelAnalysisJob(analysisJob.id)
+      setAnalysisJob({ ...analysisJob, status: 'cancelled' })
+      setStatusMessage('解析ジョブを取消しました')
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : '解析取消に失敗しました')
+    }
+  }
+
+  const refreshYtdlp = async () => {
+    try {
+      const output = await updateYtdlp()
+      setStatusMessage(output)
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'yt-dlp更新に失敗しました')
+    }
+  }
+
+  const clearCache = async () => {
+    try {
+      const removed = await clearAnalysisCache()
+      setStatusMessage(`解析キャッシュを${removed}件削除しました`)
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'キャッシュ削除に失敗しました')
+    }
+  }
+
+  const receiveRemoteSongs = async () => {
+    if (!syncUrl) {
+      setSyncStatus('接続URLを入力してください')
+      return
+    }
+    try {
+      const remote = await fetchRemoteSongs(syncUrl)
+      const result = mergeSongList(songs, remote.songs)
+      for (const song of result.local) {
+        await songDb.songs.put(song)
+      }
+      await load()
+      setSyncStatus(
+        result.conflicts.length
+          ? `受信完了。競合 ${result.conflicts.length}件があります`
+          : `受信完了。${remote.songs.length}件をマージしました`,
+      )
+    } catch (error) {
+      setSyncStatus(error instanceof Error ? error.message : '同期受信に失敗しました')
+    }
+  }
+
+  const sendLocalSongs = async () => {
+    if (!syncUrl) {
+      setSyncStatus('接続URLを入力してください')
+      return
+    }
+    try {
+      await sendRemoteSongs(syncUrl, {
+        protocolVersion: 1,
+        deviceId: 'pc',
+        songs,
+      })
+      setSyncStatus(`${songs.length}件の譜面を送信しました`)
+    } catch (error) {
+      setSyncStatus(error instanceof Error ? error.message : '同期送信に失敗しました')
+    }
+  }
+
+  const startLocalYouTubeAnalysis = async (file: File) => {
+    try {
+      const response = await startLocalAnalysis(file)
+      setAnalysisJob({
+        id: response.jobId,
+        videoId: '',
+        status: 'queued',
+        progress: 0,
+      })
+      setStatusMessage(`${file.name} の解析ジョブを開始しました`)
+    } catch (error) {
+      setStatusMessage(error instanceof Error ? error.message : 'ローカル解析開始に失敗しました')
+    }
+  }
+
+  const insertChord = (chord: string) => {
+    const textarea = textareaRef.current
+    if (!textarea) {
+      updateSong({ chordProContent: `${song.chordProContent}[${chord}]` })
+      return
+    }
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    const insertion = `[${chord}]`
+    const next = `${song.chordProContent.slice(0, start)}${insertion}${song.chordProContent.slice(end)}`
+    updateSong({ chordProContent: next })
+    requestAnimationFrame(() => {
+      textarea.focus()
+      textarea.setSelectionRange(start + insertion.length, start + insertion.length)
+    })
+  }
+
+  const selectChord = (chord: string) => {
+    setSelectedChord(chord)
+    setVoicingIndex(song.preferredChordVoicings?.[chord] ?? 0)
+  }
+
+  const savePreferredVoicing = (index: number) => {
+    setVoicingIndex(index)
+    if (!selectedChord) return
+    updateSong({
+      preferredChordVoicings: {
+        ...song.preferredChordVoicings,
+        [selectedChord]: index,
+      },
+    })
+  }
+
+  const displayedChord = (chord: string) =>
+    transposeChord(chord, song.currentTranspose - song.capo)
+
+  const voicings = selectedChord ? getChordVoicings(selectedChord) : []
+  const activeVoicing = voicings[voicingIndex] ?? voicings[0]
+
+  const togglePlayback = () => {
+    if (!isPlaying && mode === 'edit') setMode('split')
+    togglePlaying()
+  }
+
+  useKeyboardShortcuts({
+    onTogglePlaying: togglePlayback,
+    onAdjustSpeed: adjustMultiplier,
+    onSave: () => void save(),
+    onOpen: () => fileInputRef.current?.click(),
+    onCopy: () => void copySong(),
+    onEscape: () => setMode('edit'),
+  })
+
+  useAutoScroll(viewerRef, isPlaying, song.bpm, scrollSpeedMultiplier, mode !== 'edit')
+
+  return (
+    <main className="min-h-screen bg-slate-100 text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <nav className="relative flex flex-wrap items-center border-b border-slate-200 text-sm" aria-label="メニュー">
+          <input
+            ref={fileInputRef}
+            className="hidden"
+            type="file"
+            accept=".cho,.txt,text/plain"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) void importSong(file)
+              event.target.value = ''
+            }}
+          />
+          <input
+            ref={audioInputRef}
+            className="hidden"
+            type="file"
+            accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.mp4,.mkv,audio/*,video/*"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) setAudioFile(file)
+              event.target.value = ''
+            }}
+          />
+          <input
+            ref={backupInputRef}
+            className="hidden"
+            type="file"
+            accept=".json,application/json"
+            onChange={(event) => {
+              const file = event.target.files?.[0]
+              if (file) void readBackup(file)
+              event.target.value = ''
+            }}
+          />
+          <div className="relative">
+            <button type="button" className="px-3 py-2 hover:bg-slate-100" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(!fileMenuOpen)}>ファイル</button>
+            {fileMenuOpen && (
+              <div className="absolute left-0 top-full z-30 min-w-48 rounded border bg-white py-1 shadow-lg">
+                <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); fileInputRef.current?.click() }}>開く</button>
+                <div className="border-t px-3 pt-2 text-xs text-slate-500">保存・出力</div>
+                {(['cho', 'txt'] as const).map((format) => (
+                  <button key={format} type="button" className="block w-full px-5 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); exportSong(format) }}>.{format}</button>
+                ))}
+                <button type="button" className="block w-full border-t px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); backupInputRef.current?.click() }}>インポート（DB復元）</button>
+                <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); void exportBackup() }}>エクスポート（DBバックアップ）</button>
+                <button type="button" className="block w-full border-t px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); void copySong() }}>コピー</button>
+              </div>
+            )}
+          </div>
+          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => void clearCache()}>キャッシュ削除</button>
+          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => setSyncOpen(true)}>同期</button>
+          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => void refreshYtdlp()}>yt-dlp更新</button>
+          <div className="hidden min-h-9 min-w-4 flex-1 self-stretch sm:block" data-tauri-drag-region />
+          <WindowControls onError={setStatusMessage} />
+        </nav>
+        <div className="flex flex-wrap items-end gap-3 p-3">
+          <div className="min-w-[220px] flex-1">
+            <label htmlFor="youtube-analysis" className="mb-1 block text-sm font-medium">YouTube解析</label>
+            <div className="flex gap-2">
+              <input id="youtube-analysis" className="min-w-0 flex-1 rounded border px-2 py-2" type="url" placeholder="https://youtube.com/watch?v=..." value={song.youtubeUrl ?? ''} onChange={(event) => updateSong({ youtubeUrl: event.target.value })} />
+              <button type="button" className="rounded border px-3 py-2" onClick={() => void startYouTubeAnalysis()}>解析</button>
+            </div>
+          </div>
+          <div className="min-w-[220px] flex-1">
+            <span className="mb-1 block text-sm font-medium">音声解析</span>
+            <div className="flex gap-2">
+              <button type="button" className="min-w-0 flex-1 truncate rounded border px-2 py-2 text-left" onClick={() => audioInputRef.current?.click()}>{audioFile?.name ?? '音声ファイルを選択'}</button>
+              <button type="button" className="rounded border px-3 py-2" onClick={() => {
+                if (audioFile) void startLocalYouTubeAnalysis(audioFile)
+                else setStatusMessage('音声ファイルを選択してください')
+              }}>解析</button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1" aria-label="表示モード">
+            {([{ value: 'edit', label: '編集' }, { value: 'split', label: '分割' }, { value: 'view', label: '表示' }] as const).map((item) => (
+              <button key={item.value} type="button" aria-pressed={mode === item.value} className={`rounded border px-3 py-2 ${mode === item.value ? 'border-blue-600 bg-blue-600 text-white' : 'bg-white'}`} onClick={() => setMode(item.value)}>{item.label}</button>
+            ))}
+            <button type="button" aria-pressed={rightPaneOpen} className="rounded border px-3 py-2" onClick={() => setRightPaneOpen(!rightPaneOpen)}>{rightPaneOpen ? '右ペインを隠す' : '右ペインを表示'}</button>
+          </div>
+          <div className="ml-auto flex gap-2">
+            <button className="rounded bg-blue-600 px-3 py-2 text-white" onClick={() => void save()}>保存</button>
+            <button className={`rounded px-3 py-2 text-white ${isPlaying ? 'bg-red-600' : 'bg-emerald-600'}`} onClick={togglePlayback}>{isPlaying ? '停止' : '再生'}</button>
+          </div>
+        </div>
+      </header>
+
+      {statusMessage && (
+        <div role="status" className="border-b border-slate-200 bg-blue-50 px-4 py-2 text-sm text-blue-800">
+          {statusMessage}
+        </div>
+      )}
+      {analysisJob && ['queued', 'running'].includes(analysisJob.status) && (
+        <div className="border-b border-slate-200 bg-white px-4 py-2">
+          <div className="mb-1 flex items-center justify-between text-sm">
+            <span>解析中: {analysisJob.progress}%</span>
+            <button
+              className="rounded border px-2 py-1 text-xs"
+              onClick={() => void cancelYouTubeAnalysis()}
+            >
+              取消
+            </button>
+          </div>
+          <div className="h-2 overflow-hidden rounded bg-slate-200">
+            <div
+              className="h-full bg-blue-600 transition-all"
+              style={{ width: `${analysisJob.progress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className={`grid grid-cols-1 md:grid-cols-[200px_minmax(0,1fr)] ${rightPaneOpen ? 'xl:grid-cols-[220px_minmax(0,1fr)_260px]' : ''}`}>
+        <aside className="border-r border-slate-200 bg-white p-3">
+          <button
+            className="mb-3 w-full rounded border px-3 py-2"
+            onClick={() => setSong({ ...initialSong, id: crypto.randomUUID(), title: '新しい譜面' })}
+          >
+            新規譜面
+          </button>
+          {songs.length === 0 && <p className="px-2 text-sm text-slate-500">保存済みの譜面はありません</p>}
+          {songs.map((item) => (
+            <div key={item.id} className={`mb-1 flex rounded ${item.id === selectedId ? 'bg-blue-50' : ''}`}>
+              <button
+                className="min-w-0 flex-1 px-3 py-2 text-left"
+                onClick={() => select(item.id)}
+              >
+                <span className="block truncate font-medium">{item.title}</span>
+                {item.artist && <span className="block truncate text-xs text-slate-500">{item.artist}</span>}
+              </button>
+              <button
+                className="px-2 text-slate-400 hover:text-red-600"
+                title="譜面を削除"
+                onClick={() => {
+                  if (window.confirm(`「${item.title}」を削除しますか？`)) void deleteSong(item.id)
+                }}
+              >
+                削除
+              </button>
+            </div>
+          ))}
+        </aside>
+
+        <section className="grid min-h-0 min-w-0 content-start grid-cols-1 gap-4 p-4 lg:grid-cols-2">
+          <div className="flex flex-wrap items-center gap-3 rounded bg-white p-3 lg:col-span-2">
+            <label className="text-sm">
+              移調
+              <select className="ml-2 rounded border px-2 py-1" value={song.currentTranspose} onChange={(event) => updateSong({ currentTranspose: Number(event.target.value) })}>
+                {Array.from({ length: 23 }, (_, index) => index - 11).map((value) => (
+                  <option key={value} value={value}>{value > 0 ? `+${value}` : value}</option>
+                ))}
+              </select>
+            </label>
+            <label className="text-sm">
+              カポ
+              <input className="ml-2 w-16 rounded border px-2 py-1" type="number" min="0" max="7" value={song.capo} onChange={(event) => updateSong({ capo: Number(event.target.value) })} />
+            </label>
+            <label className="text-sm">
+              BPM
+              <input className="ml-2 w-20 rounded border px-2 py-1" type="number" min="30" max="300" value={song.bpm} onChange={(event) => updateSong({ bpm: Number(event.target.value) })} />
+            </label>
+            <div className="text-sm">速度 <span className="ml-1 font-bold">{scrollSpeedMultiplier.toFixed(1)}x</span></div>
+          </div>
+          {(mode === 'edit' || mode === 'split') && (
+            <div className={`min-h-[70vh] min-w-0 rounded border border-slate-300 bg-white p-3 ${mode === 'edit' ? 'lg:col-span-2' : ''}`}>
+              <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  className="rounded border px-3 py-2"
+                  aria-label="曲名"
+                  placeholder="曲名"
+                  value={song.title}
+                  onChange={(event) => updateSong({ title: event.target.value })}
+                />
+                <input
+                  className="rounded border px-3 py-2"
+                  aria-label="アーティスト"
+                  placeholder="アーティスト"
+                  value={song.artist}
+                  onChange={(event) => updateSong({ artist: event.target.value })}
+                />
+              </div>
+              <div className="mb-3 flex flex-wrap gap-2 border-b pb-3">
+                {CHORD_GROUPS.map((group) => (
+                  <details key={group.label} className="rounded border border-slate-300 p-2">
+                    <summary className="cursor-pointer text-sm">{group.label}</summary>
+                    <div className="mt-2 flex max-w-sm flex-wrap gap-1">
+                      {group.chords.map((chord) => (
+                        <button key={chord} type="button" className="rounded bg-slate-100 px-2 py-1 text-sm font-semibold hover:bg-blue-100" onClick={() => insertChord(chord)}>{chord}</button>
+                      ))}
+                    </div>
+                  </details>
+                ))}
+              </div>
+              <textarea
+                ref={textareaRef}
+                className="h-[58vh] w-full resize-none rounded border border-slate-200 p-4 font-mono text-sm"
+                value={song.chordProContent}
+                onChange={(event) => updateSong({ chordProContent: event.target.value })}
+              />
+            </div>
+          )}
+
+          {(mode === 'view' || mode === 'split') && (
+            <div className={`min-w-0 ${mode === 'view' ? 'lg:col-span-2' : ''}`}>
+              <article
+                ref={viewerRef}
+                className="h-[70vh] overflow-y-auto rounded bg-white p-6 text-lg leading-loose"
+              >
+                {lines.map((line, lineIndex) => (
+                  <div
+                    key={lineIndex}
+                    className={`min-h-10 ${line.timestamp !== undefined ? 'cursor-pointer rounded px-1 hover:bg-blue-50' : ''}`}
+                    onClick={() => {
+                      if (line.timestamp !== undefined) setSeekTimestamp(line.timestamp)
+                    }}
+                  >
+                    {line.type === 'comment' ? (
+                      <p className="my-2 text-sm font-bold text-slate-500">
+                        {line.timestamp !== undefined && (
+                          <span className="mr-2 rounded bg-blue-100 px-1.5 py-0.5 text-blue-700">
+                            {line.timestamp.toFixed(1)}秒
+                          </span>
+                        )}
+                        {line.tokens[0]?.lyric}
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap items-end">
+                        {line.timestamp !== undefined && (
+                          <button
+                            type="button"
+                            className="mr-2 mb-1 rounded bg-blue-100 px-1.5 py-0.5 text-xs text-blue-700"
+                          >
+                            {line.timestamp.toFixed(1)}秒
+                          </button>
+                        )}
+                        {line.tokens.map((token, tokenIndex) => {
+                          const chord = token.chord ? displayedChord(token.chord) : undefined
+                          return (
+                            <span
+                              key={tokenIndex}
+                              className="inline-flex flex-col items-start leading-tight"
+                            >
+                              {chord && (
+                                <button
+                                  type="button"
+                                  className="text-sm font-bold text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                                  onClick={() => selectChord(chord)}
+                                >
+                                  {chord}
+                                </button>
+                              )}
+                              <span className="text-base text-gray-800 dark:text-gray-100">{token.lyric}</span>
+                            </span>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </article>
+            </div>
+          )}
+        </section>
+        {rightPaneOpen && (
+          <aside className="min-w-0 border-l border-slate-200 bg-white p-3 md:col-span-2 xl:col-span-1" aria-label="動画・音源・運指">
+            <YoutubePlayer url={song.youtubeUrl} seekTimestamp={seekTimestamp} />
+            <div className="my-3">
+              <p className="mb-1 text-sm font-medium">音源再生</p>
+              {audioUrl ? <audio className="w-full" controls src={audioUrl} /> : <p className="text-sm text-slate-500">音声ファイルを選択してください</p>}
+            </div>
+            {activeVoicing && selectedChord ? (
+              <>
+                <ChordDiagram chordName={selectedChord} voicing={activeVoicing} />
+                {voicings.length > 1 && (
+                  <div className="mt-2 flex justify-center gap-2">
+                    {voicings.map((item, index) => (
+                      <button key={item.label} className={`rounded border px-2 py-1 text-sm ${index === voicingIndex ? 'border-blue-500 bg-blue-50' : ''}`} onClick={() => savePreferredVoicing(index)}>{item.label}</button>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="py-4 text-center text-sm text-slate-500">譜面のコード名をクリックすると運指図を表示</p>
+            )}
+          </aside>
+        )}
+      </div>
+      {pendingBackup && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4">
+          <section role="dialog" aria-modal="true" aria-labelledby="restore-title" className="w-full max-w-lg rounded bg-white p-5 shadow-xl">
+            <h2 id="restore-title" className="font-bold">譜面データの復元</h2>
+            <p className="my-3 text-sm">バックアップには{pendingBackup.length}件のデータがあります。復元方法を選択してください。</p>
+            <p className="mb-3 text-sm text-slate-600">追加は同じ譜面も別コピーとして保存します。置き換えは現在の譜面データをすべて削除します。</p>
+            {statusMessage && <p role="alert" className="mb-3 text-sm text-red-700">{statusMessage}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" disabled={restoring} className="rounded border px-3 py-2" onClick={() => setPendingBackup(undefined)}>キャンセル</button>
+              <button type="button" disabled={restoring} className="rounded border px-3 py-2" onClick={() => void restoreBackup(false)}>追加</button>
+              <button type="button" disabled={restoring} className="rounded bg-red-700 px-3 py-2 text-white" onClick={() => void restoreBackup(true)}>置き換え</button>
+            </div>
+          </section>
+        </div>
+      )}
+      <SyncModal
+        open={syncOpen}
+        url={syncUrl}
+        onUrlChange={setSyncUrl}
+        onReceive={() => void receiveRemoteSongs()}
+        onSend={() => void sendLocalSongs()}
+        onClose={() => setSyncOpen(false)}
+        statusMessage={syncStatus}
+      />
+    </main>
+  )
+}
+
+export default App

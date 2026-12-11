@@ -1,0 +1,8 @@
+{
+  "appId": "com.chordsheet.app",
+  "appName": "弾き語り譜面アプリ",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
