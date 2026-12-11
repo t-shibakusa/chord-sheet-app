@@ -58,6 +58,7 @@ function App() {
   const [pendingBackup, setPendingBackup] = useState<Song[]>()
   const [restoring, setRestoring] = useState(false)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
+  const [openChordGroup, setOpenChordGroup] = useState<string>()
   const [rightPaneOpen, setRightPaneOpen] = useState(true)
   const [audioFile, setAudioFile] = useState<File>()
   const [audioUrl, setAudioUrl] = useState<string>()
@@ -66,12 +67,29 @@ function App() {
   const audioInputRef = useRef<HTMLInputElement>(null)
   const backupInputRef = useRef<HTMLInputElement>(null)
   const viewerRef = useRef<HTMLElement>(null)
+  const fileMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     void load().catch((error: unknown) => {
       setStatusMessage(error instanceof Error ? `譜面の読み込みに失敗しました: ${error.message}` : '譜面の読み込みに失敗しました')
     })
   }, [load])
+
+  useEffect(() => {
+    if (!fileMenuOpen) return
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (event.target instanceof Node && !fileMenuRef.current?.contains(event.target)) {
+        setFileMenuOpen(false)
+      }
+    }
+    const closeOnBlur = () => setFileMenuOpen(false)
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    window.addEventListener('blur', closeOnBlur)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+      window.removeEventListener('blur', closeOnBlur)
+    }
+  }, [fileMenuOpen])
 
   useEffect(() => {
     if (!audioFile) {
@@ -390,13 +408,18 @@ function App() {
     togglePlaying()
   }
 
+  const changeMode = (nextMode: 'edit' | 'view' | 'split') => {
+    if (nextMode === 'edit' && isPlaying) togglePlaying()
+    setMode(nextMode)
+  }
+
   useKeyboardShortcuts({
     onTogglePlaying: togglePlayback,
     onAdjustSpeed: adjustMultiplier,
     onSave: () => void save(),
     onOpen: () => fileInputRef.current?.click(),
     onCopy: () => void copySong(),
-    onEscape: () => setMode('edit'),
+    onEscape: () => fileMenuOpen ? setFileMenuOpen(false) : changeMode('edit'),
   })
 
   useAutoScroll(viewerRef, isPlaying, song.bpm, scrollSpeedMultiplier, mode !== 'edit')
@@ -404,7 +427,7 @@ function App() {
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <nav className="relative flex flex-wrap items-center border-b border-slate-200 text-sm" aria-label="メニュー">
+        <nav className="relative flex flex-wrap items-center border-b border-green-300 bg-[#c5dba8] text-sm" aria-label="メニュー">
           <input
             ref={fileInputRef}
             className="hidden"
@@ -438,7 +461,7 @@ function App() {
               event.target.value = ''
             }}
           />
-          <div className="relative">
+          <div ref={fileMenuRef} className="relative">
             <button type="button" className="px-3 py-2 hover:bg-slate-100" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(!fileMenuOpen)}>ファイル</button>
             {fileMenuOpen && (
               <div className="absolute left-0 top-full z-30 min-w-48 rounded border bg-white py-1 shadow-lg">
@@ -479,13 +502,11 @@ function App() {
           </div>
           <div className="flex flex-wrap gap-1" aria-label="表示モード">
             {([{ value: 'edit', label: '編集' }, { value: 'split', label: '分割' }, { value: 'view', label: '表示' }] as const).map((item) => (
-              <button key={item.value} type="button" aria-pressed={mode === item.value} className={`rounded border px-3 py-2 ${mode === item.value ? 'border-blue-600 bg-blue-600 text-white' : 'bg-white'}`} onClick={() => setMode(item.value)}>{item.label}</button>
+              <button key={item.value} type="button" aria-pressed={mode === item.value} className={`rounded border px-3 py-2 ${mode === item.value ? 'border-blue-600 bg-blue-600 text-white' : 'bg-white'}`} onClick={() => changeMode(item.value)}>{item.label}</button>
             ))}
-            <button type="button" aria-pressed={rightPaneOpen} className="rounded border px-3 py-2" onClick={() => setRightPaneOpen(!rightPaneOpen)}>{rightPaneOpen ? '右ペインを隠す' : '右ペインを表示'}</button>
           </div>
           <div className="ml-auto flex gap-2">
             <button className="rounded bg-blue-600 px-3 py-2 text-white" onClick={() => void save()}>保存</button>
-            <button className={`rounded px-3 py-2 text-white ${isPlaying ? 'bg-red-600' : 'bg-emerald-600'}`} onClick={togglePlayback}>{isPlaying ? '停止' : '再生'}</button>
           </div>
         </div>
       </header>
@@ -515,7 +536,23 @@ function App() {
         </div>
       )}
 
-      <div className={`grid grid-cols-1 md:grid-cols-[200px_minmax(0,1fr)] ${rightPaneOpen ? 'xl:grid-cols-[220px_minmax(0,1fr)_260px]' : ''}`}>
+      <button
+        type="button"
+        aria-label={rightPaneOpen ? '右ペインを隠す' : '右ペインを表示'}
+        aria-expanded={rightPaneOpen}
+        aria-controls={rightPaneOpen ? 'right-pane' : undefined}
+        title={rightPaneOpen ? '右ペインを隠す' : '右ペインを表示'}
+        className="fixed right-0 top-1/2 z-20 -translate-y-1/2 rounded-l border border-r-0 border-slate-300 bg-white p-2 text-slate-700 shadow hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+        onClick={() => setRightPaneOpen(!rightPaneOpen)}
+      >
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+          <rect x="3" y="4" width="18" height="16" rx="1" />
+          <path d="M15 4v16" />
+          {rightPaneOpen && <path d="M16 5h4v14h-4z" fill="currentColor" stroke="none" opacity=".3" />}
+        </svg>
+      </button>
+
+      <div className={`grid grid-cols-1 pr-10 md:grid-cols-[200px_minmax(0,1fr)] ${rightPaneOpen ? 'min-[1100px]:grid-cols-[200px_minmax(0,1fr)_260px]' : ''}`}>
         <aside className="border-r border-slate-200 bg-white p-3">
           <button
             className="mb-3 w-full rounded border px-3 py-2"
@@ -586,8 +623,11 @@ function App() {
               </div>
               <div className="mb-3 flex flex-wrap gap-2 border-b pb-3">
                 {CHORD_GROUPS.map((group) => (
-                  <details key={group.label} className="rounded border border-slate-300 p-2">
-                    <summary className="cursor-pointer text-sm">{group.label}</summary>
+                  <details key={group.label} open={openChordGroup === group.label} className="rounded border border-slate-300 p-2">
+                    <summary className="cursor-pointer text-sm" onClick={(event) => {
+                      event.preventDefault()
+                      setOpenChordGroup(openChordGroup === group.label ? undefined : group.label)
+                    }}>{group.label}</summary>
                     <div className="mt-2 flex max-w-sm flex-wrap gap-1">
                       {group.chords.map((chord) => (
                         <button key={chord} type="button" className="rounded bg-slate-100 px-2 py-1 text-sm font-semibold hover:bg-blue-100" onClick={() => insertChord(chord)}>{chord}</button>
@@ -598,7 +638,7 @@ function App() {
               </div>
               <textarea
                 ref={textareaRef}
-                className="h-[58vh] w-full resize-none rounded border border-slate-200 p-4 font-mono text-sm"
+                className="h-[58vh] w-full resize-none rounded border border-slate-200 p-4 text-sm"
                 value={song.chordProContent}
                 onChange={(event) => updateSong({ chordProContent: event.target.value })}
               />
@@ -607,6 +647,9 @@ function App() {
 
           {(mode === 'view' || mode === 'split') && (
             <div className={`min-w-0 ${mode === 'view' ? 'lg:col-span-2' : ''}`}>
+              <div className="mb-2 flex justify-end">
+                <button type="button" className={`rounded px-3 py-2 text-white ${isPlaying ? 'bg-red-600' : 'bg-emerald-600'}`} onClick={togglePlayback}>{isPlaying ? '停止' : '再生'}</button>
+              </div>
               <article
                 ref={viewerRef}
                 className="h-[70vh] overflow-y-auto rounded bg-white p-6 text-lg leading-loose"
@@ -667,7 +710,7 @@ function App() {
           )}
         </section>
         {rightPaneOpen && (
-          <aside className="min-w-0 border-l border-slate-200 bg-white p-3 md:col-span-2 xl:col-span-1" aria-label="動画・音源・運指">
+          <aside id="right-pane" className="min-w-0 border-l border-slate-200 bg-white p-3 md:col-start-2 min-[1100px]:col-start-auto" aria-label="動画・音源・運指">
             <YoutubePlayer url={song.youtubeUrl} seekTimestamp={seekTimestamp} />
             <div className="my-3">
               <p className="mb-1 text-sm font-medium">音源再生</p>

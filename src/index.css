@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 :root {
-  font-family: Inter, system-ui, sans-serif;
+  font-family: "Comic Sans MS", "Comic Sans", "Yu Gothic", sans-serif;
   color: #1f2937;
   background: #f8fafc;
   font-synthesis: none;

@@ -27,11 +27,18 @@ describe('chord dictionary', () => {
 
   it('provides each added chord quality for all twelve roots', () => {
     for (const root of ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']) {
-      for (const quality of ['m7-5', 'sus4', '7sus4', 'add9', '6', 'm6']) {
+      for (const quality of ['m7', 'm7-5', 'sus4', '7sus4', 'add9', '6', 'm6']) {
         expect(CHORD_PALETTE).toContain(root + quality)
         expect(getChordVoicings(root + quality), root + quality).toHaveLength(1)
       }
     }
+  })
+
+  it('keeps the existing open and barre m7 voicings', () => {
+    expect(getChordVoicings('Em7')[0].fingers).toEqual([[6, 0], [5, 2, '2'], [4, 0], [3, 0], [2, 0], [1, 0]])
+    expect(getChordVoicings('Am7')[0].position).toBe(1)
+    expect(getChordVoicings('Bm7')[0].position).toBe(2)
+    expect(getChordVoicings('Dbm7')).toEqual(getChordVoicings('C#m7'))
   })
 
   it('uses the correct chord tones and visible frets for every dictionary voicing', () => {

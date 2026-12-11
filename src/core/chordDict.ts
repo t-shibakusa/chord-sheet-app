@@ -12,7 +12,7 @@ const EXISTING_CHORDS = [
   'C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B',
   'Cm', 'Dm', 'Em', 'Fm', 'Gm', 'Am', 'Bm',
   'C7', 'D7', 'E7', 'F7', 'G7', 'A7', 'B7',
-  'Cmaj7', 'Dmaj7', 'Em7', 'Fmaj7', 'Gmaj7', 'Am7', 'Bm7',
+  'Cmaj7', 'Dmaj7', 'Fmaj7', 'Gmaj7',
 ]
 
 const voicing = (position: number, fingers: Finger[], label: string): ChordVoicing =>
@@ -23,6 +23,7 @@ const ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
 const ROOT_FRETS = [8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7]
 
 const EXTRA_SHAPES: Record<string, Finger[]> = {
+  m7: [[6, 0], [5, 2, '3'], [4, 0], [3, 0], [2, 0], [1, 0]],
   'm7-5': [[6, 0], [5, 1, '2'], [4, 0], [3, 0], [2, 'x'], [1, 'x']],
   sus4: [[6, 0], [5, 2, '3'], [4, 2, '3'], [3, 2, '3'], [2, 0], [1, 0]],
   '7sus4': [[6, 0], [5, 2, '3'], [4, 0], [3, 2, '4'], [2, 0], [1, 0]],
@@ -84,7 +85,9 @@ for (const [quality, shape] of Object.entries(EXTRA_SHAPES)) {
       if (fret === 0 && fretOffset > 0) return [string, fretOffset, '1']
       return finger ? [string, fret + fretOffset, finger] : [string, fret + fretOffset]
     })
-    CHORD_VOICINGS[root + quality] = [voicing(Math.max(1, fretOffset), fingers, fretOffset ? 'バー' : '標準')]
+    if (!CHORD_VOICINGS[root + quality]) {
+      CHORD_VOICINGS[root + quality] = [voicing(Math.max(1, fretOffset), fingers, fretOffset ? 'バー' : '標準')]
+    }
   })
 }
 

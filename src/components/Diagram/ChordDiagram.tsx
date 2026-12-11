@@ -34,6 +34,7 @@ export function ChordDiagram({ chordName, voicing }: Props) {
         fingerTextColor: '#ffffff',
         fingerSize: 0.72,
         strokeWidth: 1.5,
+        fontFamily: 'inherit',
       })
       .chord({ fingers: toDiagramFingers(voicing), barres: [] })
       .draw()
@@ -42,7 +43,7 @@ export function ChordDiagram({ chordName, voicing }: Props) {
   return (
     <div className="mx-auto w-full max-w-[220px]" role="img" aria-label={`${chordName}の運指図`}>
       <svg viewBox="0 0 400 58" aria-hidden="true">
-        <text x="200" y="20" textAnchor="middle" fontFamily="Arial, sans-serif" fontSize="20">
+        <text x="200" y="20" textAnchor="middle" fontSize="20">
           {chordName}
         </text>
         {tuning.map((note, index) => (
@@ -51,7 +52,6 @@ export function ChordDiagram({ chordName, voicing }: Props) {
             x={80 + index * 48}
             y="50"
             textAnchor="middle"
-            fontFamily="Arial, sans-serif"
             fontSize="28"
           >
             {note}
