@@ -24,6 +24,7 @@ export function useKeyboardShortcuts({
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable
+      const isInteractive = isEditing || !!target?.closest('button, select, summary, [role="button"], [role="menuitem"]')
 
       if (event.ctrlKey || event.metaKey) {
         if (event.key.toLowerCase() === 's') {
@@ -48,13 +49,13 @@ export function useKeyboardShortcuts({
       if (event.key === 'Escape') {
         event.preventDefault()
         onEscape()
-      } else if (event.key === ' ' && !isEditing) {
+      } else if (event.key === ' ' && !isInteractive) {
         event.preventDefault()
         onTogglePlaying()
-      } else if (event.key === 'ArrowUp' && !isEditing) {
+      } else if (event.key === 'ArrowUp' && !isInteractive) {
         event.preventDefault()
         onAdjustSpeed(0.1)
-      } else if (event.key === 'ArrowDown' && !isEditing) {
+      } else if (event.key === 'ArrowDown' && !isInteractive) {
         event.preventDefault()
         onAdjustSpeed(-0.1)
       }

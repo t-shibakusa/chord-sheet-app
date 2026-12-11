@@ -3,7 +3,8 @@ import { parseChordPro } from './core/parser'
 import { transposeChord } from './core/transpose'
 import { CHORD_GROUPS, getChordVoicings } from './core/chordDict'
 import { downloadTextFile, parseImportedSong, sanitizeFilename, serializeSong } from './core/fileFormat'
-import { parseSongBackup, serializeSongBackup } from './core/songBackup'
+import { copySongBackup, parseSongBackup, serializeSongBackup, type SongBackup } from './core/songBackup'
+import { childrenOf, materializeLibrary } from './core/library'
 import { ChordDiagram } from './components/Diagram/ChordDiagram'
 import { useSongStore } from './store/useSongStore'
 import { usePlayerStore } from './store/usePlayerStore'
@@ -15,6 +16,7 @@ import type { AnalysisJob } from './types/api'
 import type { Song } from './types/song'
 import { SyncModal } from './components/Sync/SyncModal'
 import { WindowControls } from './components/WindowControls'
+import { LibrarySidebar } from './components/LibrarySidebar'
 import { fetchRemoteSongs, sendRemoteSongs } from './services/syncApi'
 import { mergeSongList } from './core/syncMerge'
 import { songDb } from './db/songDb'
@@ -55,7 +57,8 @@ function App() {
   const [syncOpen, setSyncOpen] = useState(false)
   const [syncUrl, setSyncUrl] = useState('')
   const [syncStatus, setSyncStatus] = useState('')
-  const [pendingBackup, setPendingBackup] = useState<Song[]>()
+  const [pendingBackup, setPendingBackup] = useState<SongBackup>()
+  const [libraryRefreshKey, setLibraryRefreshKey] = useState(0)
   const [restoring, setRestoring] = useState(false)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
   const [openChordGroup, setOpenChordGroup] = useState<string>()
@@ -177,8 +180,12 @@ function App() {
 
   const exportBackup = async () => {
     try {
-      const songs = await songDb.songs.toArray()
-      downloadTextFile('chord-sheet-backup.json', serializeSongBackup(songs))
+      const { songs, entries } = await songDb.transaction('r', songDb.songs, songDb.library, async () => ({
+        songs: await songDb.songs.toArray(),
+        entries: await songDb.library.toArray(),
+      }))
+      const sortedSongs = [...songs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      downloadTextFile('chord-sheet-backup.json', serializeSongBackup(songs, materializeLibrary(entries, sortedSongs)))
       setStatusMessage(`${songs.length}件の譜面データをバックアップしました`)
     } catch (error) {
       setStatusMessage(error instanceof Error ? `バックアップに失敗しました: ${error.message}` : 'バックアップに失敗しました')
@@ -202,10 +209,25 @@ function App() {
     if (!window.confirm(warning)) return
     setRestoring(true)
     try {
-      const restored = replace ? pendingBackup : pendingBackup.map((item) => ({ ...item, id: crypto.randomUUID() }))
-      await songDb.transaction('rw', songDb.songs, async () => {
-        if (replace) await songDb.songs.clear()
-        await songDb.songs.bulkAdd(restored)
+      const restored = replace ? pendingBackup : copySongBackup(pendingBackup)
+      await songDb.transaction('rw', songDb.songs, songDb.library, async () => {
+        let entries = materializeLibrary(restored.entries, restored.songs)
+        if (replace) {
+          await songDb.songs.clear()
+          await songDb.library.clear()
+        } else {
+          const currentSongs = await songDb.songs.toArray()
+          currentSongs.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          let current = materializeLibrary(await songDb.library.toArray(), currentSongs)
+          const currentRootOrder = new Map(childrenOf(current, null).map((entry, index) => [entry.id, index]))
+          current = current.map((entry) => entry.parentId === null ? { ...entry, order: currentRootOrder.get(entry.id)! } : entry)
+          await songDb.library.bulkPut(current)
+          const offset = childrenOf(current, null).length
+          const rootOrder = new Map(childrenOf(entries, null).map((entry, index) => [entry.id, offset + index]))
+          entries = entries.map((entry) => entry.parentId === null ? { ...entry, order: rootOrder.get(entry.id)! } : entry)
+        }
+        await songDb.songs.bulkAdd(restored.songs)
+        await songDb.library.bulkAdd(entries)
       })
     } catch (error) {
       setStatusMessage(error instanceof Error ? `復元に失敗しました: ${error.message}` : '復元に失敗しました')
@@ -215,9 +237,10 @@ function App() {
     useSongStore.setState({ selectedId: undefined })
     setSong(initialSong)
     setPendingBackup(undefined)
+    setLibraryRefreshKey((current) => current + 1)
     try {
       await load()
-      setStatusMessage(`${pendingBackup.length}件の譜面データを復元しました`)
+      setStatusMessage(`${pendingBackup.songs.length}件の譜面データを復元しました`)
     } catch (error) {
       setStatusMessage(error instanceof Error ? `復元は完了しましたが、一覧の更新に失敗しました: ${error.message}` : '復元は完了しましたが、一覧の更新に失敗しました')
     } finally {
@@ -425,9 +448,8 @@ function App() {
   useAutoScroll(viewerRef, isPlaying, song.bpm, scrollSpeedMultiplier, mode !== 'edit')
 
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <nav className="relative flex flex-wrap items-center border-b border-green-300 bg-[#c5dba8] text-sm" aria-label="メニュー">
+    <main className="app-shell min-h-screen">
+        <nav className="menu-bar sticky top-0 z-30 flex flex-wrap items-center text-sm" aria-label="メニュー">
           <input
             ref={fileInputRef}
             className="hidden"
@@ -462,9 +484,9 @@ function App() {
             }}
           />
           <div ref={fileMenuRef} className="relative">
-            <button type="button" className="px-3 py-2 hover:bg-slate-100" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(!fileMenuOpen)}>ファイル</button>
+            <button type="button" className="menu-button" aria-expanded={fileMenuOpen} onClick={() => setFileMenuOpen(!fileMenuOpen)}>ファイル</button>
             {fileMenuOpen && (
-              <div className="absolute left-0 top-full z-30 min-w-48 rounded border bg-white py-1 shadow-lg">
+              <div className="menu-dropdown absolute left-0 top-full z-30 min-w-48 py-1 shadow-lg">
                 <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); fileInputRef.current?.click() }}>開く</button>
                 <div className="border-t px-3 pt-2 text-xs text-slate-500">保存・出力</div>
                 {(['cho', 'txt'] as const).map((format) => (
@@ -476,25 +498,26 @@ function App() {
               </div>
             )}
           </div>
-          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => void clearCache()}>キャッシュ削除</button>
-          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => setSyncOpen(true)}>同期</button>
-          <button type="button" className="px-3 py-2 hover:bg-slate-100" onClick={() => void refreshYtdlp()}>yt-dlp更新</button>
+          <button type="button" className="menu-button" onClick={() => void clearCache()}>キャッシュ削除</button>
+          <button type="button" className="menu-button" onClick={() => setSyncOpen(true)}>同期</button>
+          <button type="button" className="menu-button" onClick={() => void refreshYtdlp()}>yt-dlp更新</button>
           <div className="hidden min-h-9 min-w-4 flex-1 self-stretch sm:block" data-tauri-drag-region />
           <WindowControls onError={setStatusMessage} />
         </nav>
-        <div className="flex flex-wrap items-end gap-3 p-3">
+      <header className="app-header">
+        <div className="analysis-bar flex flex-wrap items-end gap-3 p-3">
           <div className="min-w-[220px] flex-1">
             <label htmlFor="youtube-analysis" className="mb-1 block text-sm font-medium">YouTube解析</label>
             <div className="flex gap-2">
               <input id="youtube-analysis" className="min-w-0 flex-1 rounded border px-2 py-2" type="url" placeholder="https://youtube.com/watch?v=..." value={song.youtubeUrl ?? ''} onChange={(event) => updateSong({ youtubeUrl: event.target.value })} />
-              <button type="button" className="rounded border px-3 py-2" onClick={() => void startYouTubeAnalysis()}>解析</button>
+              <button type="button" className="button-primary" onClick={() => void startYouTubeAnalysis()}>解析</button>
             </div>
           </div>
           <div className="min-w-[220px] flex-1">
             <span className="mb-1 block text-sm font-medium">音声解析</span>
             <div className="flex gap-2">
-              <button type="button" className="min-w-0 flex-1 truncate rounded border px-2 py-2 text-left" onClick={() => audioInputRef.current?.click()}>{audioFile?.name ?? '音声ファイルを選択'}</button>
-              <button type="button" className="rounded border px-3 py-2" onClick={() => {
+              <button type="button" className="file-picker min-w-0 flex-1 truncate px-2 py-2 text-left" onClick={() => audioInputRef.current?.click()}>{audioFile?.name ?? '音声ファイルを選択'}</button>
+              <button type="button" className="button-primary" onClick={() => {
                 if (audioFile) void startLocalYouTubeAnalysis(audioFile)
                 else setStatusMessage('音声ファイルを選択してください')
               }}>解析</button>
@@ -502,22 +525,22 @@ function App() {
           </div>
           <div className="flex flex-wrap gap-1" aria-label="表示モード">
             {([{ value: 'edit', label: '編集' }, { value: 'split', label: '分割' }, { value: 'view', label: '表示' }] as const).map((item) => (
-              <button key={item.value} type="button" aria-pressed={mode === item.value} className={`rounded border px-3 py-2 ${mode === item.value ? 'border-blue-600 bg-blue-600 text-white' : 'bg-white'}`} onClick={() => changeMode(item.value)}>{item.label}</button>
+              <button key={item.value} type="button" aria-pressed={mode === item.value} className="mode-button" onClick={() => changeMode(item.value)}>{item.label}</button>
             ))}
           </div>
           <div className="ml-auto flex gap-2">
-            <button className="rounded bg-blue-600 px-3 py-2 text-white" onClick={() => void save()}>保存</button>
+            <button className="button-primary" onClick={() => void save()}>保存</button>
           </div>
         </div>
       </header>
 
       {statusMessage && (
-        <div role="status" className="border-b border-slate-200 bg-blue-50 px-4 py-2 text-sm text-blue-800">
+        <div role="status" className="status-banner px-4 py-2 text-sm">
           {statusMessage}
         </div>
       )}
       {analysisJob && ['queued', 'running'].includes(analysisJob.status) && (
-        <div className="border-b border-slate-200 bg-white px-4 py-2">
+        <div className="progress-panel px-4 py-2">
           <div className="mb-1 flex items-center justify-between text-sm">
             <span>解析中: {analysisJob.progress}%</span>
             <button
@@ -527,9 +550,9 @@ function App() {
               取消
             </button>
           </div>
-          <div className="h-2 overflow-hidden rounded bg-slate-200">
+          <div className="progress-track h-2 overflow-hidden rounded">
             <div
-              className="h-full bg-blue-600 transition-all"
+              className="progress-fill h-full transition-all"
               style={{ width: `${analysisJob.progress}%` }}
             />
           </div>
@@ -542,7 +565,7 @@ function App() {
         aria-expanded={rightPaneOpen}
         aria-controls={rightPaneOpen ? 'right-pane' : undefined}
         title={rightPaneOpen ? '右ペインを隠す' : '右ペインを表示'}
-        className="fixed right-0 top-1/2 z-20 -translate-y-1/2 rounded-l border border-r-0 border-slate-300 bg-white p-2 text-slate-700 shadow hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600"
+        className="pane-toggle fixed right-0 top-1/2 z-20 -translate-y-1/2 p-2"
         onClick={() => setRightPaneOpen(!rightPaneOpen)}
       >
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -552,39 +575,25 @@ function App() {
         </svg>
       </button>
 
-      <div className={`grid grid-cols-1 pr-10 md:grid-cols-[200px_minmax(0,1fr)] ${rightPaneOpen ? 'min-[1100px]:grid-cols-[200px_minmax(0,1fr)_260px]' : ''}`}>
-        <aside className="border-r border-slate-200 bg-white p-3">
-          <button
-            className="mb-3 w-full rounded border px-3 py-2"
-            onClick={() => setSong({ ...initialSong, id: crypto.randomUUID(), title: '新しい譜面' })}
-          >
-            新規譜面
-          </button>
-          {songs.length === 0 && <p className="px-2 text-sm text-slate-500">保存済みの譜面はありません</p>}
-          {songs.map((item) => (
-            <div key={item.id} className={`mb-1 flex rounded ${item.id === selectedId ? 'bg-blue-50' : ''}`}>
-              <button
-                className="min-w-0 flex-1 px-3 py-2 text-left"
-                onClick={() => select(item.id)}
-              >
-                <span className="block truncate font-medium">{item.title}</span>
-                {item.artist && <span className="block truncate text-xs text-slate-500">{item.artist}</span>}
-              </button>
-              <button
-                className="px-2 text-slate-400 hover:text-red-600"
-                title="譜面を削除"
-                onClick={() => {
-                  if (window.confirm(`「${item.title}」を削除しますか？`)) void deleteSong(item.id)
-                }}
-              >
-                削除
-              </button>
-            </div>
-          ))}
-        </aside>
+      <div className={`workspace grid grid-cols-1 pr-10 md:grid-cols-[200px_minmax(0,1fr)] ${rightPaneOpen ? 'min-[1100px]:grid-cols-[200px_minmax(0,1fr)_260px]' : ''}`}>
+        <LibrarySidebar
+          songs={songs}
+          selectedId={selectedId}
+          refreshKey={libraryRefreshKey}
+          onSelect={select}
+          onNew={() => setSong({ ...initialSong, id: crypto.randomUUID(), title: '新しい譜面' })}
+          onDelete={(item) => {
+            if (window.confirm(`「${item.title}」を削除しますか？`)) {
+              void deleteSong(item.id).catch((error: unknown) => setStatusMessage(
+                error instanceof Error ? `譜面の削除に失敗しました: ${error.message}` : '譜面の削除に失敗しました',
+              ))
+            }
+          }}
+          onError={setStatusMessage}
+        />
 
-        <section className="grid min-h-0 min-w-0 content-start grid-cols-1 gap-4 p-4 lg:grid-cols-2">
-          <div className="flex flex-wrap items-center gap-3 rounded bg-white p-3 lg:col-span-2">
+        <section className="editor-area grid min-h-0 min-w-0 content-start grid-cols-1 gap-4 p-4 lg:grid-cols-2">
+          <div className="settings-card flex flex-wrap items-center gap-3 p-3 lg:col-span-2">
             <label className="text-sm">
               移調
               <select className="ml-2 rounded border px-2 py-1" value={song.currentTranspose} onChange={(event) => updateSong({ currentTranspose: Number(event.target.value) })}>
@@ -604,7 +613,7 @@ function App() {
             <div className="text-sm">速度 <span className="ml-1 font-bold">{scrollSpeedMultiplier.toFixed(1)}x</span></div>
           </div>
           {(mode === 'edit' || mode === 'split') && (
-            <div className={`min-h-[70vh] min-w-0 rounded border border-slate-300 bg-white p-3 ${mode === 'edit' ? 'lg:col-span-2' : ''}`}>
+            <div className={`editor-card min-h-[70vh] min-w-0 p-3 ${mode === 'edit' ? 'lg:col-span-2' : ''}`}>
               <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <input
                   className="rounded border px-3 py-2"
@@ -621,16 +630,16 @@ function App() {
                   onChange={(event) => updateSong({ artist: event.target.value })}
                 />
               </div>
-              <div className="mb-3 flex flex-wrap gap-2 border-b pb-3">
+              <div className="chord-palette mb-3 flex flex-wrap gap-2 border-b pb-3">
                 {CHORD_GROUPS.map((group) => (
-                  <details key={group.label} open={openChordGroup === group.label} className="rounded border border-slate-300 p-2">
+                  <details key={group.label} open={openChordGroup === group.label} className="chord-group p-2">
                     <summary className="cursor-pointer text-sm" onClick={(event) => {
                       event.preventDefault()
                       setOpenChordGroup(openChordGroup === group.label ? undefined : group.label)
                     }}>{group.label}</summary>
                     <div className="mt-2 flex max-w-sm flex-wrap gap-1">
                       {group.chords.map((chord) => (
-                        <button key={chord} type="button" className="rounded bg-slate-100 px-2 py-1 text-sm font-semibold hover:bg-blue-100" onClick={() => insertChord(chord)}>{chord}</button>
+                        <button key={chord} type="button" className="chord-button px-2 py-1 text-sm font-semibold" onClick={() => insertChord(chord)}>{chord}</button>
                       ))}
                     </div>
                   </details>
@@ -638,7 +647,7 @@ function App() {
               </div>
               <textarea
                 ref={textareaRef}
-                className="h-[58vh] w-full resize-none rounded border border-slate-200 p-4 text-sm"
+                className="song-editor h-[58vh] w-full resize-none p-4 text-sm"
                 value={song.chordProContent}
                 onChange={(event) => updateSong({ chordProContent: event.target.value })}
               />
@@ -648,24 +657,24 @@ function App() {
           {(mode === 'view' || mode === 'split') && (
             <div className={`min-w-0 ${mode === 'view' ? 'lg:col-span-2' : ''}`}>
               <div className="mb-2 flex justify-end">
-                <button type="button" className={`rounded px-3 py-2 text-white ${isPlaying ? 'bg-red-600' : 'bg-emerald-600'}`} onClick={togglePlayback}>{isPlaying ? '停止' : '再生'}</button>
+                <button type="button" className={isPlaying ? 'button-stop' : 'button-primary'} onClick={togglePlayback}>{isPlaying ? '停止' : '再生'}</button>
               </div>
               <article
                 ref={viewerRef}
-                className="h-[70vh] overflow-y-auto rounded bg-white p-6 text-lg leading-loose"
+                className="song-viewer h-[70vh] overflow-y-auto p-6 text-lg leading-loose"
               >
                 {lines.map((line, lineIndex) => (
                   <div
                     key={lineIndex}
-                    className={`min-h-10 ${line.timestamp !== undefined ? 'cursor-pointer rounded px-1 hover:bg-blue-50' : ''}`}
+                    className={`min-h-10 ${line.timestamp !== undefined ? 'timed-line cursor-pointer px-1' : ''}`}
                     onClick={() => {
                       if (line.timestamp !== undefined) setSeekTimestamp(line.timestamp)
                     }}
                   >
                     {line.type === 'comment' ? (
-                      <p className="my-2 text-sm font-bold text-slate-500">
+                      <p className="muted-text my-2 text-sm font-bold">
                         {line.timestamp !== undefined && (
-                          <span className="mr-2 rounded bg-blue-100 px-1.5 py-0.5 text-blue-700">
+                          <span className="time-badge mr-2 px-1.5 py-0.5">
                             {line.timestamp.toFixed(1)}秒
                           </span>
                         )}
@@ -676,7 +685,7 @@ function App() {
                         {line.timestamp !== undefined && (
                           <button
                             type="button"
-                            className="mr-2 mb-1 rounded bg-blue-100 px-1.5 py-0.5 text-xs text-blue-700"
+                            className="time-badge mr-2 mb-1 px-1.5 py-0.5 text-xs"
                           >
                             {line.timestamp.toFixed(1)}秒
                           </button>
@@ -691,13 +700,13 @@ function App() {
                               {chord && (
                                 <button
                                   type="button"
-                                  className="text-sm font-bold text-blue-600 hover:text-blue-800 dark:text-blue-400"
+                                  className="viewer-chord text-sm font-bold"
                                   onClick={() => selectChord(chord)}
                                 >
                                   {chord}
                                 </button>
                               )}
-                              <span className="text-base text-gray-800 dark:text-gray-100">{token.lyric}</span>
+                              <span className="text-base">{token.lyric}</span>
                             </span>
                           )
                         })}
@@ -710,11 +719,11 @@ function App() {
           )}
         </section>
         {rightPaneOpen && (
-          <aside id="right-pane" className="min-w-0 border-l border-slate-200 bg-white p-3 md:col-start-2 min-[1100px]:col-start-auto" aria-label="動画・音源・運指">
+          <aside id="right-pane" className="media-sidebar min-w-0 p-3 md:col-start-2 min-[1100px]:col-start-auto" aria-label="動画・音源・運指">
             <YoutubePlayer url={song.youtubeUrl} seekTimestamp={seekTimestamp} />
             <div className="my-3">
               <p className="mb-1 text-sm font-medium">音源再生</p>
-              {audioUrl ? <audio className="w-full" controls src={audioUrl} /> : <p className="text-sm text-slate-500">音声ファイルを選択してください</p>}
+              {audioUrl ? <audio className="w-full" controls src={audioUrl} /> : <p className="muted-text text-sm">音声ファイルを選択してください</p>}
             </div>
             {activeVoicing && selectedChord ? (
               <>
@@ -722,28 +731,28 @@ function App() {
                 {voicings.length > 1 && (
                   <div className="mt-2 flex justify-center gap-2">
                     {voicings.map((item, index) => (
-                      <button key={item.label} className={`rounded border px-2 py-1 text-sm ${index === voicingIndex ? 'border-blue-500 bg-blue-50' : ''}`} onClick={() => savePreferredVoicing(index)}>{item.label}</button>
+                      <button key={item.label} className="voicing-button px-2 py-1 text-sm" aria-pressed={index === voicingIndex} onClick={() => savePreferredVoicing(index)}>{item.label}</button>
                     ))}
                   </div>
                 )}
               </>
             ) : (
-              <p className="py-4 text-center text-sm text-slate-500">譜面のコード名をクリックすると運指図を表示</p>
+              <p className="muted-text py-4 text-center text-sm">譜面のコード名をクリックすると運指図を表示</p>
             )}
           </aside>
         )}
       </div>
       {pendingBackup && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 p-4">
-          <section role="dialog" aria-modal="true" aria-labelledby="restore-title" className="w-full max-w-lg rounded bg-white p-5 shadow-xl">
+          <section role="dialog" aria-modal="true" aria-labelledby="restore-title" className="dialog-card w-full max-w-lg p-5 shadow-xl">
             <h2 id="restore-title" className="font-bold">譜面データの復元</h2>
-            <p className="my-3 text-sm">バックアップには{pendingBackup.length}件のデータがあります。復元方法を選択してください。</p>
+            <p className="my-3 text-sm">バックアップには{pendingBackup.songs.length}件のデータがあります。復元方法を選択してください。</p>
             <p className="mb-3 text-sm text-slate-600">追加は同じ譜面も別コピーとして保存します。置き換えは現在の譜面データをすべて削除します。</p>
             {statusMessage && <p role="alert" className="mb-3 text-sm text-red-700">{statusMessage}</p>}
             <div className="flex flex-wrap justify-end gap-2">
               <button type="button" disabled={restoring} className="rounded border px-3 py-2" onClick={() => setPendingBackup(undefined)}>キャンセル</button>
               <button type="button" disabled={restoring} className="rounded border px-3 py-2" onClick={() => void restoreBackup(false)}>追加</button>
-              <button type="button" disabled={restoring} className="rounded bg-red-700 px-3 py-2 text-white" onClick={() => void restoreBackup(true)}>置き換え</button>
+              <button type="button" disabled={restoring} className="button-stop" onClick={() => void restoreBackup(true)}>置き換え</button>
             </div>
           </section>
         </div>

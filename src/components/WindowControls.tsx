@@ -20,10 +20,10 @@ export function WindowControls({ onError }: Props) {
   }
 
   return (
-    <div className="ml-auto flex shrink-0">
-      <button type="button" className="px-3 py-2 hover:bg-slate-200" aria-label="最小化" onClick={() => void run('minimize')}>−</button>
-      <button type="button" className="px-3 py-2 hover:bg-slate-200" aria-label="最大化・元に戻す" onClick={() => void run('maximize')}>□</button>
-      <button type="button" className="px-3 py-2 hover:bg-red-600 hover:text-white" aria-label="閉じる" onClick={() => void run('close')}>×</button>
+    <div className="window-controls ml-auto flex shrink-0">
+      <button type="button" className="window-button" aria-label="最小化" onClick={() => void run('minimize')}>−</button>
+      <button type="button" className="window-button" aria-label="最大化・元に戻す" onClick={() => void run('maximize')}>□</button>
+      <button type="button" className="window-button window-close" aria-label="閉じる" onClick={() => void run('close')}>×</button>
     </div>
   )
 }

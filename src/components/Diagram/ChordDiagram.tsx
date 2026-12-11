@@ -30,7 +30,7 @@ export function ChordDiagram({ chordName, voicing }: Props) {
         position: voicing.position,
         sidePadding: 0.2,
         fretLabelFormat: FretLabelFormat.NUMBER,
-        fingerColor: '#2563eb',
+        fingerColor: '#b9563c',
         fingerTextColor: '#ffffff',
         fingerSize: 0.72,
         strokeWidth: 1.5,
