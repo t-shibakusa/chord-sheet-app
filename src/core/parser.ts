@@ -1,5 +1,32 @@
 import type { ParsedLine } from '../types/song'
 
+const estimatedChordEvent = /\{time:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\}\s*\[([^\]\r\n]+)\]\s*\|/gi
+const singleEstimatedChordLine = /^\s*\{time:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\}\s*\[[^\]\r\n]+\]\s*\|\s*$/i
+const estimatedChordLine = /^(?:\{time:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\}\s*\[[^\]\r\n]+\]\s*\|\s*)+$/i
+const singleChord = /^[A-G][#b]?(?:(?:maj|min|dim|aug|sus|add|omit|no|alt|m|M)|[0-9+#b()\-])*(?:\/[A-G][#b]?)?$/
+
+export function compactEstimatedChordLines(input: string): string {
+  const newline = input.includes('\r\n') ? '\r\n' : '\n'
+  const lines = input.split(/\r?\n/)
+  const result: string[] = []
+  let group: string[] = []
+  const flush = () => {
+    if (group.length) result.push(group.length === 1 ? group[0] : group.map((line, index) => index === 0 ? line.trimEnd() : line.trim()).join(' '))
+    group = []
+  }
+  for (const line of lines) {
+    if (singleEstimatedChordLine.test(line)) {
+      group.push(line)
+      if (group.length === 4) flush()
+    } else {
+      flush()
+      result.push(line)
+    }
+  }
+  flush()
+  return result.join(newline)
+}
+
 export function parseChordPro(input: string): ParsedLine[] {
   return input.replace(/\r\n/g, '\n').split('\n').map((rawLine) => {
     const rawText = rawLine.trim()
@@ -7,15 +34,26 @@ export function parseChordPro(input: string): ParsedLine[] {
       return { type: 'empty', rawText: rawLine, tokens: [] }
     }
 
-    const timeMatch = rawText.match(/^\{time:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\}\s*/i)
-    let timestamp: number | undefined
-    let line = rawText
-    if (timeMatch) {
-      timestamp = Number(timeMatch[1])
-      line = rawText.slice(timeMatch[0].length)
+    if (estimatedChordLine.test(rawText)) {
+      const chordTokens = Array.from(rawText.matchAll(estimatedChordEvent), (match) => ({
+        chord: match[2].trim(),
+        lyric: '',
+        timestamp: Number(match[1]),
+      }))
+      const indent = rawLine.match(/^\s*/)?.[0] ?? ''
+      const tokens = [...(indent ? [{ lyric: indent }] : []), ...chordTokens]
+      return { type: 'lyric-chord', rawText: rawLine, timestamp: chordTokens.length === 1 ? chordTokens[0].timestamp : undefined, tokens }
     }
 
-    const commentMatch = line.match(/^\{comment:\s*(.*?)\}\s*$/i)
+    const timeMatch = rawLine.match(/^(\s*)\{time:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\}/i)
+    let timestamp: number | undefined
+    let line = rawLine.trimEnd()
+    if (timeMatch) {
+      timestamp = Number(timeMatch[2])
+      line = timeMatch[1] + line.slice(timeMatch[0].length)
+    }
+
+    const commentMatch = line.trim().match(/^\{comment:\s*(.*?)\}\s*$/i)
     if (commentMatch) {
       return {
         type: 'comment',
@@ -24,8 +62,8 @@ export function parseChordPro(input: string): ParsedLine[] {
         tokens: [{ lyric: commentMatch[1] }],
       }
     }
-    const sectionMatch = line.match(/^\[([^\]]+)\]\s*$/i)
-    if (sectionMatch) {
+    const sectionMatch = line.trim().match(/^\[([^\]]+)\]\s*$/i)
+    if (sectionMatch && !singleChord.test(sectionMatch[1].trim())) {
       return {
         type: 'comment',
         rawText: rawLine,
@@ -35,10 +73,11 @@ export function parseChordPro(input: string): ParsedLine[] {
     }
 
     let repeatMarker: ParsedLine['repeatMarker']
-    if (line.startsWith('|:') && line.endsWith(':|')) repeatMarker = 'both'
-    else if (line.startsWith('|:')) repeatMarker = 'start'
-    else if (line.endsWith(':|')) repeatMarker = 'end'
-    line = line.replace(/^(\|:\s*)/, '').replace(/(\s*:|)\|$/, '').trim()
+    const repeatText = line.trim()
+    if (repeatText.startsWith('|:') && repeatText.endsWith(':|')) repeatMarker = 'both'
+    else if (repeatText.startsWith('|:')) repeatMarker = 'start'
+    else if (repeatText.endsWith(':|')) repeatMarker = 'end'
+    line = line.replace(/^(\s*)\|:/, '$1').replace(/(\s*:|)\|$/, '').trimEnd()
 
     const tokens: ParsedLine['tokens'] = []
     const rubyPattern = /\{ruby:\s*(.*?)\|(.*?)\}/gi
@@ -50,28 +89,30 @@ export function parseChordPro(input: string): ParsedLine[] {
       return text
     })
 
-    const chordPattern = /(>|)(\[([^\]]+)\])/g
+    const chordPattern = /(?:\{time:\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\}\s*)?(>|)(\[([^\]]+)\])/gi
     let cursor = 0
     let match: RegExpExecArray | null
     let pendingChord: string | undefined
     let pendingSyncopation = false
+    let pendingTimestamp: number | undefined
 
     while ((match = chordPattern.exec(lyricWithRuby)) !== null) {
       const lyricBeforeChord = lyricWithRuby.slice(cursor, match.index)
       if (pendingChord) {
-        tokens.push({ chord: pendingChord, syncopation: pendingSyncopation, lyric: lyricBeforeChord })
+        tokens.push({ chord: pendingChord, syncopation: pendingSyncopation, lyric: lyricBeforeChord, ...(pendingTimestamp !== undefined ? { timestamp: pendingTimestamp } : {}) })
       } else if (lyricBeforeChord) {
         tokens.push({ lyric: lyricBeforeChord })
       }
-      pendingSyncopation = match[1] === '>'
-      pendingChord = match[3].trim()
+      pendingTimestamp = match[1] === undefined ? undefined : Number(match[1])
+      pendingSyncopation = match[2] === '>'
+      pendingChord = match[4].trim()
       cursor = match.index + match[0].length
     }
 
     const lyric = lyricWithRuby.slice(cursor)
     if (pendingChord) {
       const ruby = rubyMap.find((item) => item.text === lyric)?.ruby
-      tokens.push({ chord: pendingChord, syncopation: pendingSyncopation, lyric, ruby })
+      tokens.push({ chord: pendingChord, syncopation: pendingSyncopation, lyric, ruby, ...(pendingTimestamp !== undefined ? { timestamp: pendingTimestamp } : {}) })
     } else if (lyric) {
       tokens.push({ lyric })
     }

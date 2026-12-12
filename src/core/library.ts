@@ -25,6 +25,24 @@ export function materializeLibrary(entries: LibraryEntry[], songs: ReadonlyArray
   return result
 }
 
+export function firstLibrarySong(entries: LibraryEntry[], songs: ReadonlyArray<Pick<Song, 'id'>>): string | undefined {
+  const songIds = new Set(songs.map((song) => song.id))
+  const allEntries = materializeLibrary(entries, songs)
+  const visited = new Set<string>()
+  const find = (parentId: string | null): string | undefined => {
+    for (const entry of childrenOf(allEntries, parentId)) {
+      if (entry.kind === 'song' && songIds.has(entry.songId)) return entry.songId
+      if (entry.kind === 'folder' && !visited.has(entry.id)) {
+        visited.add(entry.id)
+        const songId = find(entry.id)
+        if (songId) return songId
+      }
+    }
+    return undefined
+  }
+  return find(null)
+}
+
 export function canMoveTo(entries: LibraryEntry[], entryId: string, parentId: string | null): boolean {
   const entry = entries.find((item) => item.id === entryId)
   if (!entry) return false

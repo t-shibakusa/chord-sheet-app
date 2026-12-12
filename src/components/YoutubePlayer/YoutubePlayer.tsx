@@ -1,26 +1,33 @@
-import { useEffect, useRef } from 'react'
+import { forwardRef, useImperativeHandle, useRef } from 'react'
 import { extractYouTubeVideoId } from '../../core/youtube'
 
 interface Props {
   url?: string
-  seekTimestamp?: number
 }
 
-export function YoutubePlayer({ url, seekTimestamp }: Props) {
+export interface YoutubePlayerHandle {
+  seekAndPlay: (timestamp: number) => boolean
+}
+
+export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function YoutubePlayer({ url }, ref) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const videoId = url ? extractYouTubeVideoId(url) : null
 
-  useEffect(() => {
-    if (!videoId || seekTimestamp === undefined) return
-    iframeRef.current?.contentWindow?.postMessage(
-      JSON.stringify({
-        event: 'command',
-        func: 'seekTo',
-        args: [seekTimestamp, true],
-      }),
-      'https://www.youtube.com',
-    )
-  }, [seekTimestamp, videoId])
+  useImperativeHandle(ref, () => ({
+    seekAndPlay: (timestamp) => {
+      const player = iframeRef.current?.contentWindow
+      if (!videoId || !player) return false
+      player.postMessage(
+        JSON.stringify({ event: 'command', func: 'seekTo', args: [timestamp, true] }),
+        'https://www.youtube.com',
+      )
+      player.postMessage(
+        JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+        'https://www.youtube.com',
+      )
+      return true
+    },
+  }), [videoId])
 
   if (!videoId) {
     return (
@@ -46,4 +53,4 @@ export function YoutubePlayer({ url, seekTimestamp }: Props) {
       allowFullScreen
     />
   )
-}
+})

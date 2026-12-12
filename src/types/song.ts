@@ -26,6 +26,7 @@ export interface ParsedLine {
     syncopation?: boolean
     lyric: string
     ruby?: string
+    timestamp?: number
   }>
   repeatMarker?: 'start' | 'end' | 'both'
 }

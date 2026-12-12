@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canMoveTo, childrenOf, materializeLibrary, moveEntry, removeFolder, type LibraryEntry } from './library'
+import { canMoveTo, childrenOf, firstLibrarySong, materializeLibrary, moveEntry, removeFolder, type LibraryEntry } from './library'
 
 const entries: LibraryEntry[] = [
   { kind: 'folder', id: 'folder:a', name: 'A', parentId: null, order: 0 },
@@ -9,6 +9,13 @@ const entries: LibraryEntry[] = [
 ]
 
 describe('library organization', () => {
+  it('finds the first song in displayed folder order, skipping deleted songs and empty folders', () => {
+    expect(firstLibrarySong(entries, [{ id: 'one' }, { id: 'two' }])).toBe('two')
+    expect(firstLibrarySong(entries, [{ id: 'one' }])).toBe('one')
+    expect(firstLibrarySong(entries, [{ id: 'new' }])).toBe('new')
+    expect(firstLibrarySong(entries, [])).toBeUndefined()
+  })
+
   it('places existing songs without an entry at the root', () => {
     const result = materializeLibrary(entries, [{ id: 'one' }, { id: 'new' }])
     expect(childrenOf(result, null).map((entry) => entry.id)).toEqual(['folder:a', 'song:one', 'song:new'])

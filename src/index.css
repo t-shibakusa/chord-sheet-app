@@ -24,6 +24,40 @@ body {
   line-height: 1.5;
 }
 
+.print-sheet {
+  position: absolute;
+  left: -10000px;
+  top: 0;
+  width: 190mm;
+  color: #000;
+  background: #fff;
+}
+
+.print-sheet h1 {
+  font-size: 20pt;
+  font-weight: bold;
+}
+
+.print-diagram-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5mm;
+}
+
+.print-diagram {
+  break-inside: avoid;
+}
+
+@media print {
+  @page { margin: 12mm; }
+  body, .app-shell { min-width: 0; min-height: 0; background: #fff; color: #000; }
+  .app-shell > fieldset { display: none; }
+  .print-sheet { position: static; width: auto; }
+  .sheet-line, .print-diagram { break-inside: avoid; }
+  .print-diagrams { margin-top: 8mm; }
+  .print-diagrams h2 { font-size: 14pt; font-weight: bold; margin-bottom: 4mm; }
+}
+
 button, input, select, textarea {
   font: inherit;
 }
@@ -123,7 +157,7 @@ button:disabled {
   color: #78685e;
 }
 
-.button-primary, .button-stop, .mode-button {
+.button-primary, .button-stop, .button-save, .mode-button {
   min-height: 38px;
   padding: 7px 13px;
   border-radius: 7px;
@@ -131,12 +165,12 @@ button:disabled {
   transition: background-color .15s ease;
 }
 
-.button-primary, .mode-button[aria-pressed="true"] {
+.button-primary {
   background: #b9563c;
   color: #fff;
 }
 
-.button-primary:hover, .mode-button[aria-pressed="true"]:hover {
+.button-primary:hover {
   background: #9e432e;
 }
 
@@ -149,13 +183,22 @@ button:disabled {
   background: #7f302b;
 }
 
+.button-save {
+  background: #876120;
+  color: #fff;
+}
+
+.button-save:hover {
+  background: #6b4c19;
+}
+
 .mode-button {
-  background: #efdfcc;
-  color: #614d40;
+  background: #47756b;
+  color: #fff;
 }
 
 .mode-button:hover {
-  background: #e5ceb5;
+  background: #365b52;
 }
 
 .status-banner {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AnalysisJob } from '../types/api'
-import { clearAnalysisCache, getAnalysisJob } from './analysisApi'
+import { clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, startAnalysis, startLocalAnalysis } from './analysisApi'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -19,6 +19,70 @@ describe('analysis API requests', () => {
 
     await expect(getAnalysisJob('job/1')).rejects.toThrow('ジョブ取得に失敗しました (404)')
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:8000/api/jobs/job%2F1', undefined)
+  })
+
+  it('sends the selected BTC model for both input types', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc'] }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'youtube' }))
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc'] }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'file' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await startAnalysis('https://example.com', 'btc')
+    await startLocalAnalysis(new File(['audio'], 'audio.wav'), 'btc')
+
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ url: 'https://example.com', chordModel: 'btc' })
+    expect(fetchMock.mock.calls[3][1].body.get('chord_model')).toBe('btc')
+  })
+
+  it('refuses BTC on an older server instead of silently using the old model', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ status: 'ok' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(startAnalysis('https://example.com', 'btc')).rejects.toThrow('新しい解析サーバー')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('requests lyrics-only analysis and refuses a server without that capability', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc'] }))
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc', 'none'] }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'youtube' }))
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc', 'none'] }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'file' }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(startAnalysis('https://example.com', 'none')).rejects.toThrow('歌詞のみ')
+    await startAnalysis('https://example.com', 'none')
+    await startLocalAnalysis(new File(['audio'], 'audio.wav'), 'none')
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body).chordModel).toBe('none')
+    expect(fetchMock.mock.calls[4][1].body.get('chord_model')).toBe('none')
+  })
+
+  it('refuses simple analysis when the server does not support aligned output', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ status: 'ok', chordModels: ['simple', 'btc'] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(startAnalysis('https://example.com')).rejects.toThrow('新しい解析サーバー')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends reviewed image lyrics for both analysis sources', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, imageLyrics: true }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'youtube' }))
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, imageLyrics: true }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'file' }))
+    vi.stubGlobal('fetch', fetchMock)
+    await startAnalysis('https://example.com', 'simple', '歌詞')
+    await startLocalAnalysis(new File(['audio'], 'audio.wav'), 'simple', '歌詞')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).lyrics).toBe('歌詞')
+    expect(fetchMock.mock.calls[3][1].body.get('lyrics')).toBe('歌詞')
+  })
+
+  it('surfaces image recognition errors', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: '画像を読み取れません' }, { status: 400 })))
+    await expect(recognizeLyricsImage(new File(['image'], 'image.png', { type: 'image/png' }))).rejects.toThrow('画像を読み取れません')
   })
 })
 

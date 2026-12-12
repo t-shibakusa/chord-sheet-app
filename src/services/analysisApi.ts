@@ -1,6 +1,7 @@
 import type { AnalysisJob, ExtractResponse } from '../types/api'
 
 const API_BASE = 'http://127.0.0.1:8000'
+export type ChordModel = 'simple' | 'btc' | 'none'
 
 async function analysisFetch(path: string, init?: RequestInit): Promise<Response> {
   try {
@@ -13,11 +14,49 @@ async function analysisFetch(path: string, init?: RequestInit): Promise<Response
   }
 }
 
-export async function startAnalysis(url: string): Promise<ExtractResponse> {
+async function ensureChordModelSupported(chordModel: ChordModel, imageLyrics: boolean): Promise<void> {
+  const response = await analysisFetch('/api/health')
+  if (!response.ok) throw new Error('解析サーバーの対応状況を確認できません')
+  const health: unknown = await response.json()
+  if (!health || typeof health !== 'object' || !('analysisVersion' in health) ||
+      typeof health.analysisVersion !== 'number' || health.analysisVersion < 3) {
+    throw new Error('新しい解析サーバーを起動してください')
+  }
+  if (chordModel === 'btc' && (!('chordModels' in health) ||
+      !Array.isArray(health.chordModels) || !health.chordModels.includes('btc'))) {
+    throw new Error('BTCに対応した解析サーバーを起動してください')
+  }
+  if (chordModel === 'none' && (!('chordModels' in health) ||
+      !Array.isArray(health.chordModels) || !health.chordModels.includes('none'))) {
+    throw new Error('歌詞のみの解析に対応した解析サーバーを起動してください')
+  }
+  if (imageLyrics && (!('imageLyrics' in health) || health.imageLyrics !== true)) {
+    throw new Error('画像の歌詞に対応した解析サーバーを起動してください')
+  }
+}
+
+export async function recognizeLyricsImage(file: File): Promise<string> {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await analysisFetch('/api/ocr', { method: 'POST', body: formData })
+  if (!response.ok) {
+    if (response.status === 404) throw new Error('画像の文字起こしに対応した解析サーバーを起動してください')
+    const detail = await response.json().catch(() => null)
+    throw new Error(detail?.detail ?? `画像の文字起こしに失敗しました (${response.status})`)
+  }
+  const result: unknown = await response.json()
+  if (!result || typeof result !== 'object' || !('text' in result) || typeof result.text !== 'string') {
+    throw new Error('画像の文字起こし結果が不正です')
+  }
+  return result.text
+}
+
+export async function startAnalysis(url: string, chordModel: ChordModel = 'simple', lyrics?: string): Promise<ExtractResponse> {
+  await ensureChordModelSupported(chordModel, lyrics !== undefined)
   const response = await analysisFetch('/api/extract', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, chordModel, ...(lyrics !== undefined ? { lyrics } : {}) }),
   })
   if (!response.ok) {
     const detail = await response.json().catch(() => null)
@@ -26,9 +65,12 @@ export async function startAnalysis(url: string): Promise<ExtractResponse> {
   return response.json()
 }
 
-export async function startLocalAnalysis(file: File): Promise<ExtractResponse> {
+export async function startLocalAnalysis(file: File, chordModel: ChordModel = 'simple', lyrics?: string): Promise<ExtractResponse> {
+  await ensureChordModelSupported(chordModel, lyrics !== undefined)
   const formData = new FormData()
   formData.append('file', file)
+  formData.append('chord_model', chordModel)
+  if (lyrics !== undefined) formData.append('lyrics', lyrics)
   const response = await analysisFetch('/api/analyze-file', {
     method: 'POST',
     body: formData,

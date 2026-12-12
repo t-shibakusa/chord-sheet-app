@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 
 interface ShortcutHandlers {
+  enabled?: boolean
   onTogglePlaying: () => void
   onAdjustSpeed: (delta: number) => void
   onSave: () => void
@@ -10,6 +11,7 @@ interface ShortcutHandlers {
 }
 
 export function useKeyboardShortcuts({
+  enabled = true,
   onTogglePlaying,
   onAdjustSpeed,
   onSave,
@@ -18,6 +20,7 @@ export function useKeyboardShortcuts({
   onEscape,
 }: ShortcutHandlers) {
   useEffect(() => {
+    if (!enabled) return
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const isEditing =
@@ -63,5 +66,5 @@ export function useKeyboardShortcuts({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onTogglePlaying, onAdjustSpeed, onSave, onOpen, onCopy, onEscape])
+  }, [enabled, onTogglePlaying, onAdjustSpeed, onSave, onOpen, onCopy, onEscape])
 }

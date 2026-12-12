@@ -22,7 +22,34 @@ describe('chord dictionary', () => {
 
   it('does not present a major voicing for an unknown quality', () => {
     expect(getChordVoicings('Cunknown')).toEqual([])
-    expect(getChordVoicings('C/B')).toEqual(getChordVoicings('C'))
+    expect(getChordVoicings('C/F')).toEqual([])
+    expect(getChordVoicings('C/B')).not.toEqual(getChordVoicings('C'))
+    expect(getChordVoicings('C/C')).toEqual(getChordVoicings('C'))
+    expect(getChordVoicings('B/Eb')).toEqual(getChordVoicings('B/D#'))
+    expect(getChordVoicings('C/G/invalid')).toEqual([])
+  })
+
+  it('uses the requested lowest note and correct chord tones for supported slash chords', () => {
+    const notes: Record<string, number> = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 }
+    const openNotes = [4, 11, 7, 2, 9, 4]
+    for (const name of ['C/G', 'C/E', 'C/B', 'C/D', 'G/B', 'D/F#', 'D/A', 'F/A', 'Am/G', 'Em/G', 'B/D#']) {
+      const match = /^([A-G]#?)(m?)\/([A-G]#?)$/.exec(name)
+      if (!match) throw new Error(`Invalid test chord: ${name}`)
+      const [, root, minor, bass] = match
+      const chordTones = [0, minor ? 3 : 4, 7].map((interval) => (notes[root] + interval) % 12)
+      const voicings = getChordVoicings(name)
+      expect(voicings, name).not.toHaveLength(0)
+      for (const voicing of voicings) {
+        const sounding = voicing.fingers.filter(([, fret]) => fret !== 'x')
+          .map(([string, fret]) => ({ string, note: (openNotes[string - 1] + Number(fret)) % 12, fret: Number(fret) }))
+        const lowest = sounding.reduce((a, b) => a.string > b.string ? a : b)
+        const played = sounding.map(({ note }) => note)
+        expect(lowest.note, name).toBe(notes[bass])
+        expect(chordTones.every((note) => played.includes(note)), name).toBe(true)
+        expect(played.every((note) => chordTones.includes(note) || note === notes[bass]), name).toBe(true)
+        expect(sounding.every(({ fret }) => fret === 0 || (fret >= voicing.position && fret < voicing.position + 4)), name).toBe(true)
+      }
+    }
   })
 
   it('provides each added chord quality for all twelve roots', () => {

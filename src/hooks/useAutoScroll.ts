@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
-import { calculateScrollPixels } from '../core/scrollEngine'
+import { accumulateScrollPixels, calculateScrollPixels } from '../core/scrollEngine'
 
 interface WakeLockSentinelLike {
   release: () => Promise<void>
@@ -44,6 +44,7 @@ export function useAutoScroll(
 
     let animationFrame = 0
     let previousTime = performance.now()
+    let remainingPixels = 0
 
     const requestWakeLock = async () => {
       try {
@@ -69,8 +70,13 @@ export function useAutoScroll(
         !document.hidden &&
         target.scrollHeight > target.clientHeight
       ) {
-        const pixels = calculateScrollPixels(bpm, multiplier, delta)
-        target.scrollBy({ top: pixels, behavior: 'auto' })
+        const step = accumulateScrollPixels(remainingPixels, calculateScrollPixels(bpm, multiplier, delta))
+        remainingPixels = step.remainder
+        if (step.whole > 0) {
+          target.scrollBy({ top: step.whole, behavior: 'auto' })
+        }
+      } else {
+        remainingPixels = 0
       }
 
       animationFrame = requestAnimationFrame(animate)

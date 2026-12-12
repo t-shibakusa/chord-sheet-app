@@ -29,6 +29,7 @@ chord-sheet-backup*.json
 
 # Local data and generated files
 backend/cache/
+backend/btc-runtime/
 __pycache__/
 *.py[cod]
 android/.idea/

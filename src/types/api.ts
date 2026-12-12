@@ -14,6 +14,7 @@ export interface AnalysisResult {
   chordPro: string
   duration: number
   segments: Array<{ text: string; start: number }>
+  warning?: string
 }
 
 export interface AnalysisJob {

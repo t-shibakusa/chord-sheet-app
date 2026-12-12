@@ -19,7 +19,7 @@ const voicing = (position: number, fingers: Finger[], label: string): ChordVoici
   ({ position, fingers, label })
 
 const DICTIONARY_ROOTS: Record<string, string> = { 'D#': 'Eb', 'G#': 'Ab', 'A#': 'Bb' }
-const ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
+export const ROOTS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
 const ROOT_FRETS = [8, 9, 10, 11, 0, 1, 2, 3, 4, 5, 6, 7]
 
 const EXTRA_SHAPES: Record<string, Finger[]> = {
@@ -34,8 +34,8 @@ const EXTRA_SHAPES: Record<string, Finger[]> = {
 
 export const CHORD_GROUPS = [
   { label: 'メジャー', chords: EXISTING_CHORDS.filter((chord) => /^[A-G][#b]?$/.test(chord)) },
-  { label: 'マイナー', chords: EXISTING_CHORDS.filter((chord) => /^[A-G][#b]?m$/.test(chord)) },
-  { label: 'セブンス', chords: EXISTING_CHORDS.filter((chord) => /7$/.test(chord)) },
+  { label: 'm', chords: EXISTING_CHORDS.filter((chord) => /^[A-G][#b]?m$/.test(chord)) },
+  { label: '7', chords: EXISTING_CHORDS.filter((chord) => /7$/.test(chord)) },
   ...Object.keys(EXTRA_SHAPES).map((quality) => ({ label: quality, chords: ROOTS.map((root) => root + quality) })),
 ]
 
@@ -91,12 +91,28 @@ for (const [quality, shape] of Object.entries(EXTRA_SHAPES)) {
   })
 }
 
+const SLASH_VOICINGS: Record<string, ChordVoicing[]> = {
+  'C/G': [voicing(1, [[6, 3, '3'], [5, 3, '4'], [4, 2, '2'], [3, 0], [2, 1, '1'], [1, 0]], '標準')],
+  'C/E': [voicing(1, [[6, 0], [5, 3, '3'], [4, 2, '2'], [3, 0], [2, 1, '1'], [1, 0]], '標準')],
+  'C/B': [voicing(1, [[6, 'x'], [5, 2, '2'], [4, 2, '3'], [3, 0], [2, 1, '1'], [1, 0]], '標準')],
+  'C/D': [voicing(1, [[6, 'x'], [5, 'x'], [4, 0], [3, 0], [2, 1, '1'], [1, 0]], '標準')],
+  'G/B': [voicing(1, [[6, 'x'], [5, 2, '2'], [4, 0], [3, 0], [2, 3, '3'], [1, 3, '4']], '標準')],
+  'D/F#': [voicing(1, [[6, 2, 'T'], [5, 'x'], [4, 0], [3, 2, '1'], [2, 3, '3'], [1, 2, '2']], '標準')],
+  'D/A': [voicing(1, [[6, 'x'], [5, 0], [4, 0], [3, 2, '1'], [2, 3, '3'], [1, 2, '2']], '標準')],
+  'F/A': [voicing(1, [[6, 'x'], [5, 0], [4, 3, '3'], [3, 2, '2'], [2, 1, '1'], [1, 1, '1']], '標準')],
+  'Am/G': [voicing(1, [[6, 3, '4'], [5, 'x'], [4, 2, '3'], [3, 2, '2'], [2, 1, '1'], [1, 0]], '標準')],
+  'Em/G': [voicing(1, [[6, 3, '3'], [5, 'x'], [4, 2, '2'], [3, 0], [2, 0], [1, 0]], '標準')],
+  'B/D#': [voicing(4, [[6, 'x'], [5, 6, '3'], [4, 4, '1'], [3, 4, '1'], [2, 4, '1'], [1, 'x']], '標準')],
+}
+
 export function getChordVoicings(chord: string): ChordVoicing[] {
-  const rootMatch = chord.match(/^([A-G][#b]?)/)
-  const root = rootMatch?.[1]
-  if (!root) return []
+  const match = chord.match(/^([A-G][#b]?)([^/]*)(?:\/([A-G][#b]?))?$/)
+  if (!match) return []
+  const [, root, quality, bass] = match
   const sharpRoot = normalizeNote(root)
   const dictionaryRoot = DICTIONARY_ROOTS[sharpRoot] ?? sharpRoot
-  const quality = chord.slice(root.length).split('/')[0]
+  if (bass && normalizeNote(bass) !== sharpRoot) {
+    return SLASH_VOICINGS[`${sharpRoot}${quality}/${normalizeNote(bass)}`] ?? []
+  }
   return CHORD_VOICINGS[dictionaryRoot + quality] ?? []
 }

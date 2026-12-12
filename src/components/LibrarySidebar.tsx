@@ -49,6 +49,17 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
   }, [refreshKey, onError])
 
   useEffect(() => {
+    if (!selectedId || !loaded) return
+    const parents = new Set<string>()
+    let parentId = visibleEntries.find((entry) => entry.kind === 'song' && entry.songId === selectedId)?.parentId
+    while (parentId && !parents.has(parentId)) {
+      parents.add(parentId)
+      parentId = visibleEntries.find((entry) => entry.id === parentId && entry.kind === 'folder')?.parentId
+    }
+    if (parents.size) setExpanded((current) => new Set([...current, ...parents]))
+  }, [selectedId, loaded])
+
+  useEffect(() => {
     if (!menuId) return
     const close = (event: PointerEvent) => {
       if (event.target instanceof Node && !sidebarRef.current?.querySelector('.library-menu')?.contains(event.target) &&
@@ -175,13 +186,13 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
     }
   }
 
-  const renderEntries = (parentId: string | null): React.ReactNode => (
-    <ul className={parentId === null ? 'library-list' : 'library-children'}>
-      {childrenOf(visibleEntries, parentId).map((entry) => {
+  const renderEntries = (parentId: string | null): React.ReactNode => {
+    const siblings = childrenOf(visibleEntries, parentId)
+    return (
+      <ul className={parentId === null ? 'library-list' : 'library-children'}>
+      {siblings.map((entry, index) => {
         const song = entry.kind === 'song' ? songsById.get(entry.songId) : undefined
         const label = entry.kind === 'folder' ? entry.name : song?.title ?? ''
-        const siblings = childrenOf(visibleEntries, parentId)
-        const index = siblings.findIndex((item) => item.id === entry.id)
         return (
           <li key={entry.id}>
             <div
@@ -246,8 +257,9 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
           </li>
         )
       })}
-    </ul>
-  )
+      </ul>
+    )
+  }
 
   return (
     <aside ref={sidebarRef} className="song-sidebar p-3" aria-label="保存済み譜面">
