@@ -1,11 +1,20 @@
 import type { AnalysisJob, ExtractResponse } from '../types/api'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 
 const API_BASE = 'http://127.0.0.1:8000'
 export type ChordModel = 'simple' | 'btc' | 'none'
 
 async function analysisFetch(path: string, init?: RequestInit): Promise<Response> {
+  let bundledServer: string | null = null
+  if (isTauri() && /Windows/i.test(navigator.userAgent)) {
+    try {
+      bundledServer = await invoke<string | null>('analysis_server_url')
+    } catch (error) {
+      throw new Error(typeof error === 'string' ? error : '解析サーバーの起動に失敗しました', { cause: error })
+    }
+  }
   try {
-    return await fetch(`${API_BASE}${path}`, init)
+    return await fetch(`${bundledServer ?? API_BASE}${path}`, init)
   } catch (error) {
     if (error instanceof TypeError) {
       throw new Error('解析サーバーに接続できません。サーバーの起動と接続設定を確認してください', { cause: error })

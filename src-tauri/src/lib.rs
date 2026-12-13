@@ -50,7 +50,11 @@ pub fn run() {
       .build(),
   );
   #[cfg(not(any(target_os = "android", target_os = "ios")))]
+  #[cfg(not(target_os = "windows"))]
   let builder = builder.invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file]);
+  #[cfg(target_os = "windows")]
+  let builder = builder.manage(AnalysisServerState::default())
+    .invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file, analysis_server_url]);
   builder
     .on_window_event(|window, event| {
       #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -77,6 +81,101 @@ pub fn run() {
       }
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while building tauri application");
+    .build(tauri::generate_context!())
+    .expect("error while building tauri application")
+    .run(|app, event| {
+      #[cfg(target_os = "windows")]
+      if matches!(event, tauri::RunEvent::Exit) {
+        use tauri::Manager;
+        if let Ok(mut state) = app.state::<AnalysisServerState>().0.lock() {
+          if let Some(mut server) = state.take() {
+            let _ = server.child.kill();
+            let _ = server.child.wait();
+          }
+        }
+      }
+      #[cfg(not(target_os = "windows"))]
+      let _ = (app, event);
+    });
+}
+#[cfg(target_os = "windows")]
+struct AnalysisServer {
+  child: std::process::Child,
+  port: u16,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct AnalysisServerState(std::sync::Mutex<Option<AnalysisServer>>);
+
+#[cfg(target_os = "windows")]
+fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+  use std::io::{BufRead, BufReader};
+  use std::os::windows::process::CommandExt;
+  use std::process::{Command, Stdio};
+  use std::time::Duration;
+  use tauri::Manager;
+
+  if cfg!(debug_assertions) {
+    return Ok(None);
+  }
+  let state = app.state::<AnalysisServerState>();
+  let mut server = state.0.lock().map_err(|error| format!("解析サーバーの状態を取得できません: {error}"))?;
+  if let Some(existing) = server.as_mut() {
+    match existing.child.try_wait() {
+      Ok(None) => return Ok(Some(format!("http://127.0.0.1:{}", existing.port))),
+      Ok(Some(_)) => *server = None,
+      Err(error) => return Err(format!("解析サーバーの状態を確認できません: {error}")),
+    }
+  }
+
+  let resources = app.path().resource_dir().map_err(|error| format!("解析サーバーを探せません: {error}"))?.join("analysis");
+  let data = app.path().app_local_data_dir().map_err(|error| format!("解析データの保存先を取得できません: {error}"))?.join("analysis");
+  std::fs::create_dir_all(&data).map_err(|error| format!("解析データの保存先を作成できません: {error}"))?;
+  let log_path = data.join("server.log");
+  let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
+    .map_err(|error| format!("解析ログを開けません: {error}"))?;
+  let stdout_log = log.try_clone().map_err(|error| format!("解析ログを開けません: {error}"))?;
+  let mut child = Command::new(resources.join("python").join("python.exe"))
+    .args(["-B", "-m", "backend.server"])
+    .current_dir(&resources)
+    .env("CHORD_SHEET_CACHE_DIR", data.join("cache"))
+    .env("CHORD_SHEET_FFMPEG_DIR", resources.join("ffmpeg"))
+    .env("CHORD_SHEET_WHISPER_MODEL", resources.join("model"))
+    .env("CHORD_SHEET_PYTHON_UPDATES", data.join("python-updates"))
+    .env("NUMBA_CACHE_DIR", data.join("numba-cache"))
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::from(log))
+    .creation_flags(0x08000000)
+    .spawn()
+    .map_err(|error| format!("解析サーバーを起動できません: {error}"))?;
+  let stdout = child.stdout.take().ok_or("解析サーバーの起動状態を取得できません")?;
+  let (sender, receiver) = std::sync::mpsc::channel();
+  std::thread::spawn(move || {
+    let mut line = String::new();
+    let mut reader = BufReader::new(stdout);
+    let result = reader.read_line(&mut line).map(|_| line);
+    let _ = sender.send(result);
+    let _ = std::io::copy(&mut reader, &mut std::io::BufWriter::new(stdout_log));
+  });
+  let port = match receiver.recv_timeout(Duration::from_secs(60)) {
+    Ok(Ok(line)) => line.trim().strip_prefix("PORT=").and_then(|value| value.parse::<u16>().ok()).filter(|port| *port != 0),
+    _ => None,
+  };
+  if let Some(port) = port {
+    *server = Some(AnalysisServer { child, port });
+    Ok(Some(format!("http://127.0.0.1:{port}")))
+  } else {
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(format!("解析サーバーの起動に失敗しました。詳細ログ: {}", log_path.display()))
+  }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn analysis_server_url(app: tauri::AppHandle) -> Result<Option<String>, String> {
+  tauri::async_runtime::spawn_blocking(move || start_analysis_server(&app)).await
+    .map_err(|error| format!("解析サーバーの起動処理に失敗しました: {error}"))?
 }

@@ -63,7 +63,7 @@ BTCには[CrispASR](https://github.com/CrispStrobe/CrispASR)と[BTC GGUFモデ�
 
 BTCがコードなしと推定した箇所は `N.C.`、判別不能と推定した箇所は `?` と表示します。
 
-smallモデルが未取得の場合は、必要性と通信量を確認のうえ、解析サーバーのPython環境で `python -c "from faster_whisper.utils import download_model; download_model('small')"` を実行して取得してください。
+Windows同梱版にはsmallモデルが含まれます。開発用サーバーでモデルが未取得の場合は、必要性と通信量を確認のうえ、解析サーバーのPython環境で `python -c "from faster_whisper.utils import download_model; download_model('small')"` を実行して取得してください。
 
 連続した推定コードは、各コードの時刻を保ったまま最大4個ずつ横に表示します。以前の解析結果も表示モードでは横に並びます。編集欄でもまとめたい場合は「推定コードを横にまとめる」を押してから保存してください。
 表示モードでは時刻を歌詞行の左にだけ表示します。コードの時刻は譜面データに残りますが、表示しません。
@@ -175,13 +175,14 @@ android\app\build\outputs\apk\debug\app-debug.apk
 
 このAPKはデバッグ署名付きのテスト用です。正式配布にはリリース署名と実機検証が必要です。
 
-Windows用インストーラー（NSIS）は、Node.js、Rust、C++ Build Toolsを用意してから作成できます。
+Windows用インストーラー（NSIS）には、解析サーバー、FFmpeg、small音声認識モデルを同梱します。Node.js、Rust、C++ Build Tools、Python 3.12、FFmpegと取得済みのsmallモデルを用意し、まず解析サーバーの同梱ファイルを準備します。
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\backend\prepare-bundle.ps1
 npm.cmd run tauri:build
 ```
 
-インストーラーには解析用Pythonサーバーは含まれません。
+準備スクリプトはPython公式サイトから組み込み版Pythonを、パッケージ索引から依存ライブラリをダウンロードします。既定のPython、FFmpeg、モデルの場所が異なる場合は`-Python`、`-FfmpegRoot`、`-Model`を指定してください。出力先`src-tauri\resources\analysis`が既にある場合は上書きせず停止します。`-ExecutionPolicy Bypass`はこのスクリプト実行中だけの設定です。生成物は大きいため、ディスク容量に余裕を持たせてください。
 
 ### Androidエミュレーターから解析サーバーに接続する
 
@@ -199,7 +200,7 @@ $env:CHORD_SHEET_ANDROID_EMULATOR="1"
 
 端末IDは`adb devices`で確認してください。接続が切れた場合はポート転送を再設定します。この設定はエミュレーターのデバッグ用であり、実機やリリース版の接続には対応していません。サーバーはPCのローカル接続に限定し、外部ネットワークへ公開しないでください。`CHORD_SHEET_ANDROID_EMULATOR`は開発用のWebViewオリジンを許可するため、利用時以外は設定しないでください。
 
-解析サーバーが停止している場合、解析・キャッシュ削除・yt-dlp更新は利用できません。キャッシュ削除はPC側の解析キャッシュを削除します。yt-dlp更新が成功した場合は完了メッセージを表示し、「詳細ログ」で処理内容を確認できます。
+Windowsの同梱版では、解析・キャッシュ削除・yt-dlp更新の操作時に解析サーバーを自動起動します。解析キャッシュと更新ファイルはアプリのローカルデータに保存し、既存の開発用サーバーとは別に動作します。起動に失敗した場合はエラーとログの保存先を表示します。yt-dlp更新後はアプリを再起動してください。「詳細ログ」で更新内容を確認できます。開発版やブラウザー版では従来どおり別途解析サーバーが必要です。
 
 ブラウザ確認先:
 
@@ -243,6 +244,6 @@ C:\Tools\chord-sheet-target\debug\chord_sheet_app.exe
 - ビルドターゲットはOneDrive配下ではなく`C:\Tools\chord-sheet-target`に設定
 - スマートアプリコントロールがブロックする場合、ビルドスクリプト実行を許可する必要がある
 - コード運指辞書は主要コードを内蔵した簡易辞書で、完全な`chords-db`互換ではない
-- 解析サーバーはインストーラーやAPKに同梱されません。Android実機・リリース版からの接続方法は未対応です
+- Windows版には解析サーバー、FFmpegとsmall音声認識モデルを同梱します。Android APKには同梱されず、実機・リリース版からの接続方法は未対応です
 - 同期は接続先サーバーが別途必要で、実運用の検証は未完了です
 - 開発用のCapacitor CLIが依存する`tar`にhighのセキュリティ警告が残っています。信頼できないアーカイブをビルド処理に渡さないでください

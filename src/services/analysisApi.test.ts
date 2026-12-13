@@ -1,12 +1,39 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { AnalysisJob } from '../types/api'
 import { clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, startAnalysis, startLocalAnalysis } from './analysisApi'
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn(() => false) }))
+
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.resetAllMocks()
 })
 
 describe('analysis API requests', () => {
+  it('uses the bundled server address on Windows', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValue('http://127.0.0.1:53217')
+    vi.stubGlobal('navigator', { userAgent: 'Windows' })
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ removed: 0 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await clearAnalysisCache()
+    expect(invoke).toHaveBeenCalledWith('analysis_server_url')
+    expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:53217/api/cache', { method: 'DELETE' })
+  })
+
+  it('reports bundled server startup errors without contacting another server', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockRejectedValue('解析サーバーを起動できません')
+    vi.stubGlobal('navigator', { userAgent: 'Windows' })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(clearAnalysisCache()).rejects.toThrow('解析サーバーを起動できません')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('explains connection failures', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
 

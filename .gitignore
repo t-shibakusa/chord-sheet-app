@@ -26,10 +26,12 @@ chord-sheet-backup*.json
 *.chordpro
 *.txt
 !requirements.txt
+!backend/requirements-bundle.txt
 
 # Local data and generated files
 backend/cache/
 backend/btc-runtime/
+src-tauri/resources/analysis/
 __pycache__/
 *.py[cod]
 android/.idea/

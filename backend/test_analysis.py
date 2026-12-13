@@ -30,6 +30,38 @@ class TempoTests(unittest.TestCase):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_bundled_ffmpeg_is_used_and_missing_binary_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            ffmpeg = Path(temp_dir) / ("ffmpeg.exe" if main.os.name == "nt" else "ffmpeg")
+            with patch.dict(main.os.environ, {"CHORD_SHEET_FFMPEG_DIR": temp_dir}):
+                with self.assertRaisesRegex(RuntimeError, "同梱されたFFmpeg"):
+                    main.find_ffmpeg()
+                ffmpeg.touch()
+                self.assertEqual(main.find_ffmpeg(), str(ffmpeg))
+
+    def test_bundled_model_is_used_without_downloading(self):
+        model = MagicMock()
+        model.transcribe.return_value = (iter([]), None)
+        paths = [
+            ("bundled-model", "bundled-model"),
+            (r"\\?\C:\Users\テスト\model", r"C:\Users\テスト\model"),
+            (r"\\?\UNC\server\share\model", r"\\server\share\model"),
+        ]
+        for path, expected in paths:
+            with self.subTest(path=path), \
+                    patch.object(main.sys, "platform", "win32"), \
+                    patch.dict(main.os.environ, {"CHORD_SHEET_WHISPER_MODEL": path}), \
+                    patch("faster_whisper.WhisperModel", return_value=model) as constructor:
+                self.assertEqual(main.transcribe_audio(Path("audio.wav")), [])
+            constructor.assert_called_once_with(expected, device="cpu", compute_type="int8", local_files_only=True)
+
+    def test_bundled_ytdlp_updates_target_user_data(self):
+        completed = subprocess.CompletedProcess([], 0, stdout="updated", stderr="")
+        with patch.dict(main.os.environ, {"CHORD_SHEET_PYTHON_UPDATES": "updates"}), \
+                patch.object(main.subprocess, "run", return_value=completed) as run:
+            self.assertTrue(main.update_ytdlp().success)
+        self.assertEqual(run.call_args.args[0][-2:], ["--target", "updates"])
+
     def test_lyrics_only_skips_both_chord_models(self):
         fake_librosa = SimpleNamespace(
             load=lambda *args, **kwargs: (np.full(22050, 0.1), 22050),

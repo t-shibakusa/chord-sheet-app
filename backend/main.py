@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
-CACHE_DIR = BACKEND_DIR / "cache"
+CACHE_DIR = Path(os.environ["CHORD_SHEET_CACHE_DIR"]) if "CHORD_SHEET_CACHE_DIR" in os.environ else BACKEND_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 ANALYSIS_VERSION = 3
 MAX_LYRICS_LENGTH = 4000
@@ -60,6 +60,12 @@ jobs_lock = threading.Lock()
 def find_ffmpeg() -> str:
     from shutil import which
 
+    bundled = os.environ.get("CHORD_SHEET_FFMPEG_DIR")
+    if bundled:
+        candidate = Path(bundled) / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+        if not candidate.is_file():
+            raise RuntimeError("同梱されたFFmpegが見つかりません")
+        return str(candidate)
     ffmpeg = which("ffmpeg")
     if ffmpeg:
         return ffmpeg
@@ -143,7 +149,14 @@ def transcribe_audio(wav_path: Path) -> list[dict[str, Any]]:
     except ImportError as exc:
         raise RuntimeError("歌詞解析に必要なfaster-whisperがありません") from exc
     try:
-        model = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
+        model_name = os.environ.get("CHORD_SHEET_WHISPER_MODEL", "small")
+        # CTranslate2 cannot open Windows extended-length paths.
+        if sys.platform == "win32" and model_name.startswith("\\\\?\\"):
+            if model_name[4:8].lower() == "unc\\":
+                model_name = "\\\\" + model_name[8:]
+            elif len(model_name) >= 7 and model_name[5:7] == ":\\":
+                model_name = model_name[4:]
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
     except LocalEntryNotFoundError as exc:
         raise RuntimeError("small音声認識モデルが端末に見つかりません") from exc
     segments, _ = model.transcribe(str(wav_path), language="ja", vad_filter=False, word_timestamps=True)
@@ -760,6 +773,9 @@ def clear_cache() -> dict[str, int]:
 @app.post("/api/update-ytdlp", response_model=UpdateResult)
 def update_ytdlp() -> UpdateResult:
     command = [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"]
+    update_dir = os.environ.get("CHORD_SHEET_PYTHON_UPDATES")
+    if update_dir:
+        command.extend(["--target", update_dir])
     completed = subprocess.run(
         command,
         capture_output=True,
