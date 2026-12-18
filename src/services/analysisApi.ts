@@ -4,7 +4,26 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 const API_BASE = 'http://127.0.0.1:8000'
 const DEV_TOKEN_STORAGE_KEY = 'chord-sheet:api-token'
-export type ChordModel = 'simple' | 'btc' | 'none'
+const AUDIOCLEAR_KEY_STORAGE_KEY = 'chord-sheet:audioclear-api-key'
+export type ChordModel = 'simple' | 'btc' | 'none' | 'audioclear'
+
+export function loadAudioClearApiKey(): string {
+  try {
+    return globalThis.localStorage?.getItem(AUDIOCLEAR_KEY_STORAGE_KEY)?.trim() ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveAudioClearApiKey(apiKey: string): void {
+  try {
+    const trimmed = apiKey.trim()
+    if (trimmed) globalThis.localStorage?.setItem(AUDIOCLEAR_KEY_STORAGE_KEY, trimmed)
+    else globalThis.localStorage?.removeItem(AUDIOCLEAR_KEY_STORAGE_KEY)
+  } catch {
+    // Ignore storage unavailable errors
+  }
+}
 
 type BundledServerResponse = string | { url: string; token?: string } | null
 
@@ -67,6 +86,10 @@ async function ensureChordModelSupported(chordModel: ChordModel, imageLyrics: bo
       !Array.isArray(health.chordModels) || !health.chordModels.includes('none'))) {
     throw new Error('歌詞のみの解析に対応した解析サーバーを起動してください')
   }
+  if (chordModel === 'audioclear' && (!('chordModels' in health) ||
+      !Array.isArray(health.chordModels) || !health.chordModels.includes('audioclear'))) {
+    throw new Error('AudioClear Chord Finder に対応した解析サーバーを起動してください')
+  }
   if (imageLyrics && (!('imageLyrics' in health) || health.imageLyrics !== true)) {
     throw new Error('画像の歌詞に対応した解析サーバーを起動してください')
   }
@@ -110,9 +133,14 @@ export async function recognizeSheetImage(file: File): Promise<{ text: string; l
 
 export async function startAnalysis(url: string, chordModel: ChordModel = 'simple', lyrics?: string): Promise<ExtractResponse> {
   await ensureChordModelSupported(chordModel, lyrics !== undefined)
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (chordModel === 'audioclear') {
+    const apiKey = loadAudioClearApiKey()
+    if (apiKey) headers['X-AudioClear-Api-Key'] = apiKey
+  }
   const response = await analysisFetch('/api/extract', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ url, chordModel, ...(lyrics !== undefined ? { lyrics } : {}) }),
   })
   if (!response.ok) {
@@ -128,8 +156,14 @@ export async function startLocalAnalysis(file: File, chordModel: ChordModel = 's
   formData.append('file', file)
   formData.append('chord_model', chordModel)
   if (lyrics !== undefined) formData.append('lyrics', lyrics)
+  const headers: Record<string, string> = {}
+  if (chordModel === 'audioclear') {
+    const apiKey = loadAudioClearApiKey()
+    if (apiKey) headers['X-AudioClear-Api-Key'] = apiKey
+  }
   const response = await analysisFetch('/api/analyze-file', {
     method: 'POST',
+    ...(Object.keys(headers).length ? { headers } : {}),
     body: formData,
   })
   if (!response.ok) {
@@ -137,6 +171,21 @@ export async function startLocalAnalysis(file: File, chordModel: ChordModel = 's
     throw new Error(detail?.detail ?? `ローカル解析開始に失敗しました (${response.status})`)
   }
   return response.json()
+}
+
+export async function checkAudioClearBalance(apiKey?: string): Promise<Record<string, unknown>> {
+  const effectiveKey = (apiKey ?? loadAudioClearApiKey()).trim()
+  const headers: Record<string, string> = {}
+  if (effectiveKey) headers['X-AudioClear-Api-Key'] = effectiveKey
+  const response = await analysisFetch('/api/audioclear/balance', {
+    method: 'GET',
+    ...(Object.keys(headers).length ? { headers } : {}),
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new Error(data?.detail ?? `AudioClear 残高確認に失敗しました (${response.status})`)
+  }
+  return (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
 }
 
 export async function getAnalysisJob(jobId: string): Promise<AnalysisJob> {

@@ -556,6 +556,75 @@ class AnalysisTests(unittest.TestCase):
                 self.assertEqual(main.unload_idle_whisper_models(now=999.0), 0)
                 self.assertIn(("small", 1), main._whisper_model_cache)
 
+    def test_audioclear_musicxml_parser_and_chord_finder_flow(self):
+        from backend import audioclear
+
+        sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <score-partwise version="4.0">
+          <part id="P1">
+            <measure number="1">
+              <attributes>
+                <divisions>2</divisions>
+                <key><fifths>1</fifths><mode>major</mode></key>
+              </attributes>
+              <direction><sound tempo="120"/></direction>
+              <harmony>
+                <root><root-step>G</root-step></root>
+                <kind>major</kind>
+              </harmony>
+              <note><duration>4</duration></note>
+              <harmony>
+                <root><root-step>D</root-step></root>
+                <kind>major</kind>
+                <bass><bass-step>F</bass-step><bass-alter>1</bass-alter></bass>
+              </harmony>
+              <note><duration>4</duration></note>
+            </measure>
+            <measure number="2">
+              <harmony>
+                <root><root-step>E</root-step></root>
+                <kind>minor-seventh</kind>
+              </harmony>
+              <note><duration>4</duration></note>
+              <harmony>
+                <root><root-step>C</root-step></root>
+                <kind>major</kind>
+                <degree><degree-value>9</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree>
+              </harmony>
+              <note><duration>4</duration></note>
+            </measure>
+          </part>
+        </score-partwise>"""
+
+        bpm, key, chords = audioclear.parse_musicxml_chords(sample_xml)
+        self.assertEqual(bpm, 120)
+        self.assertEqual(key, "G")
+        self.assertEqual(chords, [(0.0, "G"), (1.0, "D/F#"), (2.0, "Em7"), (3.0, "Cadd9")])
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            wav = Path(temp_dir) / "sample.wav"
+            wav.write_bytes(b"RIFFdata")
+
+            def fake_resp(status=200, payload=None, text=""):
+                r = MagicMock()
+                r.status_code = status
+                r.ok = 200 <= status < 300
+                r.text = text
+                r.json.return_value = payload if payload is not None else {}
+                return r
+
+            with patch.object(audioclear.requests, "post", side_effect=[
+                fake_resp(201, {"upload_id": "upl_1", "upload_url": "https://upload.invalid/1", "upload_headers": {"Content-Type": "audio/wav"}}),
+                fake_resp(202, {"id": "job_1", "status": "processing"}),
+            ]), patch.object(audioclear.requests, "put", return_value=fake_resp(200)), \
+                patch.object(audioclear.requests, "get", side_effect=[
+                    fake_resp(200, {"id": "job_1", "status": "completed", "output": {"musicxml": "https://dl.invalid/score.xml"}}),
+                    fake_resp(200, text=sample_xml),
+                ]), patch.object(audioclear.requests, "delete", return_value=fake_resp(200)) as delete_mock:
+                result = audioclear.run_chord_finder(wav, "ac_live_test", poll_interval=0.01)
+                self.assertEqual(result, (120, "G", [(0.0, "G"), (1.0, "D/F#"), (2.0, "Em7"), (3.0, "Cadd9")]))
+                self.assertEqual(delete_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

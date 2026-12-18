@@ -22,6 +22,7 @@ export interface AnalysisJob {
   videoId: string
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
   progress: number
+  stage?: string
   result?: AnalysisResult
   error?: { code: string; message: string }
 }

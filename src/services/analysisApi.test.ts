@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { AnalysisJob } from '../types/api'
-import { cancelAnalysisJob, clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, recognizeSheetImage, startAnalysis, startLocalAnalysis, updateYtdlp } from './analysisApi'
+import { cancelAnalysisJob, checkAudioClearBalance, clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, recognizeSheetImage, startAnalysis, startLocalAnalysis, updateYtdlp } from './analysisApi'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn(() => false) }))
 
@@ -155,6 +155,21 @@ describe('analysis API requests', () => {
     expect(await updateYtdlp()).toBe('yt-dlp updated')
     await expect(updateYtdlp()).rejects.toThrow('update conflict')
     await expect(clearAnalysisCache()).rejects.toThrow('cache err')
+  })
+
+  it('supports audioclear chord model and account balance check with API key header', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ analysisVersion: 3, chordModels: ['simple', 'btc', 'none', 'audioclear'] }))
+      .mockResolvedValueOnce(Response.json({ jobId: 'ac-job' }))
+      .mockResolvedValueOnce(Response.json({ available_usd: 4.5 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await startAnalysis('https://youtu.be/dQw4w9WgXcQ', 'audioclear')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).chordModel).toBe('audioclear')
+
+    const balance = await checkAudioClearBalance('ac_live_demo')
+    expect(balance).toEqual({ available_usd: 4.5 })
+    expect(fetchMock.mock.calls[2][1].headers['X-AudioClear-Api-Key']).toBe('ac_live_demo')
   })
 })
 

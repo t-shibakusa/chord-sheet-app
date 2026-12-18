@@ -58,6 +58,16 @@ export function saveCountInEnabled(enabled: boolean): void {
   writeString('countIn', String(enabled))
 }
 
+export type AnalysisChordOption = 'none' | 'audioclear'
+
+export function loadAnalysisChordModel(): AnalysisChordOption {
+  return readString('chordModel', 'none') === 'audioclear' ? 'audioclear' : 'none'
+}
+
+export function saveAnalysisChordModel(model: AnalysisChordOption): void {
+  writeString('chordModel', model)
+}
+
 export function describeKeyGuide(originalKey: string, transpose: number, capo: number): string {
   const baseKey = originalKey.trim() || 'C'
   const soundingKey = transposeChord(baseKey, transpose)

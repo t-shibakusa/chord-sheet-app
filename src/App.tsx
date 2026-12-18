@@ -18,13 +18,16 @@ import {
   describeKeyGuide,
   isPersistentStatusMessage,
   loadAnalysisBarOpen,
+  loadAnalysisChordModel,
   loadCountInEnabled,
   loadFontPreset,
   loadFontScale,
   saveAnalysisBarOpen,
+  saveAnalysisChordModel,
   saveCountInEnabled,
   saveFontPreset,
   saveFontScale,
+  type AnalysisChordOption,
   type FontPreset,
 } from './core/uiPrefs'
 import { ChordDiagram } from './components/Diagram/ChordDiagram'
@@ -34,7 +37,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts'
 import { useAutoScroll, type MediaPlaybackClock } from './hooks/useAutoScroll'
 import { useCloseSave } from './hooks/useCloseSave'
 import { YoutubePlayer, type YoutubePlayerHandle } from './components/YoutubePlayer/YoutubePlayer'
-import { cancelAnalysisJob, clearAnalysisCache, getAnalysisJob, startAnalysis, startLocalAnalysis, updateYtdlp } from './services/analysisApi'
+import { cancelAnalysisJob, clearAnalysisCache, getAnalysisJob, loadAudioClearApiKey, startAnalysis, startLocalAnalysis, updateYtdlp } from './services/analysisApi'
 import { fetchRemoteSongs, sendRemoteSongs } from './services/syncApi'
 import { audioSourceFile, pickAudioSource, restoreAudioSource, supportsRememberedAudio, type AudioSource } from './services/localAudio'
 import { SyncModal } from './components/Sync/SyncModal'
@@ -48,6 +51,7 @@ import { TrashModal } from './components/TrashModal'
 import { HistoryModal } from './components/HistoryModal'
 import { BackupRestoreModal } from './components/BackupRestoreModal'
 import { ShortcutsModal } from './components/ShortcutsModal'
+import { AudioClearModal } from './components/AudioClearModal'
 import { audioDb, songDb, type SongHistory } from './db/songDb'
 import type { AnalysisJob } from './types/api'
 import type { Song } from './types/song'
@@ -141,6 +145,9 @@ function App() {
   const [fontPreset, setFontPreset] = useState<FontPreset>(loadFontPreset)
   const [viewerFontScale, setViewerFontScale] = useState<number>(loadFontScale)
   const [analysisBarOpen, setAnalysisBarOpen] = useState<boolean>(loadAnalysisBarOpen)
+  const [analysisChordModel, setAnalysisChordModel] = useState<AnalysisChordOption>(loadAnalysisChordModel)
+  const [audioClearConfigured, setAudioClearConfigured] = useState<boolean>(() => Boolean(loadAudioClearApiKey()))
+  const [audioClearOpen, setAudioClearOpen] = useState(false)
   const [countInEnabled, setCountInEnabled] = useState<boolean>(loadCountInEnabled)
   const [countInSeconds, setCountInSeconds] = useState<number>()
   const [manualScrollPaused, setManualScrollPaused] = useState(false)
@@ -333,12 +340,14 @@ function App() {
     }
   }
 
+  const activeJobId = analysisJob && ['queued', 'running'].includes(analysisJob.status) ? analysisJob.id : undefined
+
   useEffect(() => {
-    if (!analysisJob || !['queued', 'running'].includes(analysisJob.status)) return
+    if (!activeJobId) return
 
     let active = true
-    const timer = window.setInterval(() => {
-      void getAnalysisJob(analysisJob.id)
+    const poll = () => {
+      void getAnalysisJob(activeJobId)
         .then((job) => {
           if (!active) return
           setAnalysisJob(job)
@@ -368,13 +377,16 @@ function App() {
         .catch((error: unknown) => {
           if (active) setStatusMessage(error instanceof Error ? error.message : 'ジョブ取得に失敗しました')
         })
-    }, 1500)
+    }
+
+    poll()
+    const timer = window.setInterval(poll, 1500)
 
     return () => {
       active = false
       window.clearInterval(timer)
     }
-  }, [analysisJob, saveAnalysisAndOpen])
+  }, [activeJobId, saveAnalysisAndOpen])
 
   const compactedContent = useMemo(() => compactEstimatedChordLines(song.chordProContent), [song.chordProContent])
   const lines = useMemo(() => parseChordPro(compactedContent), [compactedContent])
@@ -630,7 +642,7 @@ function App() {
   const startYouTubeAnalysis = async (url: string, lyrics?: string) => {
     setAnalysisStarting(true)
     try {
-      const response = await startAnalysis(url, 'none', lyrics)
+      const response = await startAnalysis(url, analysisChordModel, lyrics)
       analysisSourceRef.current = { jobId: response.jobId, youtubeUrl: url }
       setAnalysisJob({
         id: response.jobId,
@@ -638,7 +650,11 @@ function App() {
         status: 'queued',
         progress: 0,
       })
-      setStatusMessage('YouTube解析ジョブを開始しました')
+      setStatusMessage(
+        analysisChordModel === 'audioclear'
+          ? 'YouTube解析ジョブ（AudioClear Chord Finder）を開始しました'
+          : 'YouTube解析ジョブを開始しました',
+      )
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : '解析開始に失敗しました')
     } finally {
@@ -757,7 +773,7 @@ function App() {
     setAnalysisStarting(true)
     try {
       const file = await audioSourceFile(source)
-      const response = await startLocalAnalysis(file, 'none', lyrics)
+      const response = await startLocalAnalysis(file, analysisChordModel, lyrics)
       analysisSourceRef.current = {
         jobId: response.jobId,
         fileTitle: file.name.replace(/\.[^.]+$/, ''),
@@ -769,7 +785,11 @@ function App() {
         status: 'queued',
         progress: 0,
       })
-      setStatusMessage(`${file.name} の解析ジョブを開始しました`)
+      setStatusMessage(
+        analysisChordModel === 'audioclear'
+          ? `${file.name} の解析ジョブ（AudioClear Chord Finder）を開始しました`
+          : `${file.name} の解析ジョブを開始しました`,
+      )
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : 'ローカル解析開始に失敗しました')
     } finally {
@@ -928,7 +948,7 @@ function App() {
   }, [])
 
   useKeyboardShortcuts({
-    enabled: !analysisFinishing && !pendingAnalysis && !imageSheetOpen && !trashOpen && !syncOpen && !shortcutsOpen && history === undefined,
+    enabled: !analysisFinishing && !pendingAnalysis && !imageSheetOpen && !trashOpen && !syncOpen && !shortcutsOpen && !audioClearOpen && history === undefined,
     onTogglePlaying: togglePlayback,
     onAdjustSpeed: adjustMultiplier,
     onSave: () => void save(),
@@ -1050,6 +1070,9 @@ function App() {
             </button>
             <button type="button" className="menu-button" onClick={() => void clearCache()}>キャッシュ削除</button>
             <button type="button" className="menu-button" onClick={() => setSyncOpen(true)}>同期</button>
+            <button type="button" className="menu-button" onClick={() => setAudioClearOpen(true)}>
+              AudioClear設定{audioClearConfigured ? ' ●' : ''}
+            </button>
             <button type="button" className="menu-button" onClick={() => void refreshYtdlp()}>yt-dlp更新</button>
             <select
               aria-label="フォント切替"
@@ -1142,6 +1165,33 @@ function App() {
                 </div>
               </div>
               <div className="shrink-0">
+                <label htmlFor="chord-model-select" className="mb-1 block text-sm font-medium">コード解析</label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    id="chord-model-select"
+                    className="rounded border px-2 py-2 text-xs"
+                    value={analysisChordModel}
+                    onChange={(event) => {
+                      const next = event.target.value as AnalysisChordOption
+                      setAnalysisChordModel(next)
+                      saveAnalysisChordModel(next)
+                    }}
+                  >
+                    <option value="none">歌詞のみ（無料）</option>
+                    <option value="audioclear">AudioClear Chord Finder</option>
+                  </select>
+                  {analysisChordModel === 'audioclear' && (
+                    <button
+                      type="button"
+                      className="menu-button py-2"
+                      onClick={() => setAudioClearOpen(true)}
+                    >
+                      {audioClearConfigured ? 'API設定済' : 'APIキー設定'}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="shrink-0">
                 <span className="mb-1 block text-sm font-medium">画像解析（単独）</span>
                 <button
                   type="button"
@@ -1177,25 +1227,30 @@ function App() {
           </div>
         )}
 
-        {analysisJob && ['queued', 'running'].includes(analysisJob.status) && (
-          <div className="progress-panel px-4 py-2">
-            <div className="mb-1 flex items-center justify-between text-sm">
-              <span>解析中: {analysisJob.progress}%</span>
-              <button
-                className="rounded border px-2 py-1 text-xs"
-                onClick={() => void cancelYouTubeAnalysis()}
-              >
-                取消
-              </button>
+        {analysisJob && ['queued', 'running'].includes(analysisJob.status) && (() => {
+          const pct = Math.min(100, Math.max(0, Math.round(analysisJob.progress || 0)))
+          return (
+            <div className="progress-panel px-4 py-2">
+              <div className="mb-1 flex items-center justify-between gap-2 text-sm">
+                <span>
+                  解析中: {pct}%{analysisJob.stage ? `（${analysisJob.stage}）` : ''}
+                </span>
+                <button
+                  className="rounded border px-2 py-1 text-xs"
+                  onClick={() => void cancelYouTubeAnalysis()}
+                >
+                  取消
+                </button>
+              </div>
+              <div className="progress-track h-2 overflow-hidden rounded">
+                <div
+                  className="progress-fill h-full transition-all"
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
             </div>
-            <div className="progress-track h-2 overflow-hidden rounded">
-              <div
-                className="progress-fill h-full transition-all"
-                style={{ width: `${analysisJob.progress}%` }}
-              />
-            </div>
-          </div>
-        )}
+          )
+        })()}
 
         <button
           type="button"
@@ -1630,6 +1685,19 @@ function App() {
         />
 
         <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+        {audioClearOpen && (
+          <AudioClearModal
+            onSaved={(configured) => {
+              setAudioClearConfigured(configured)
+              if (configured) {
+                setAnalysisChordModel('audioclear')
+                saveAnalysisChordModel('audioclear')
+              }
+            }}
+            onClose={() => setAudioClearOpen(false)}
+          />
+        )}
 
         {pendingAnalysis && (
           <LyricsImageModal
