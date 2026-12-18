@@ -102,6 +102,14 @@ pub fn run() {
 struct AnalysisServer {
   child: std::process::Child,
   port: u16,
+  token: String,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Serialize)]
+struct AnalysisServerInfo {
+  url: String,
+  token: String,
 }
 
 #[cfg(target_os = "windows")]
@@ -109,7 +117,22 @@ struct AnalysisServer {
 struct AnalysisServerState(std::sync::Mutex<Option<AnalysisServer>>);
 
 #[cfg(target_os = "windows")]
-fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+fn generate_api_token() -> String {
+  use std::collections::hash_map::RandomState;
+  use std::hash::{BuildHasher, Hasher};
+
+  let mut token = String::with_capacity(64);
+  for index in 0u64..4 {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u64(index);
+    let value = hasher.finish();
+    token.push_str(&format!("{value:016x}"));
+  }
+  token
+}
+
+#[cfg(target_os = "windows")]
+fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<AnalysisServerInfo>, String> {
   use std::io::{BufRead, BufReader};
   use std::os::windows::process::CommandExt;
   use std::process::{Command, Stdio};
@@ -123,7 +146,12 @@ fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, Strin
   let mut server = state.0.lock().map_err(|error| format!("解析サーバーの状態を取得できません: {error}"))?;
   if let Some(existing) = server.as_mut() {
     match existing.child.try_wait() {
-      Ok(None) => return Ok(Some(format!("http://127.0.0.1:{}", existing.port))),
+      Ok(None) => {
+        return Ok(Some(AnalysisServerInfo {
+          url: format!("http://127.0.0.1:{}", existing.port),
+          token: existing.token.clone(),
+        }));
+      }
       Ok(Some(_)) => *server = None,
       Err(error) => return Err(format!("解析サーバーの状態を確認できません: {error}")),
     }
@@ -136,6 +164,7 @@ fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, Strin
   let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
     .map_err(|error| format!("解析ログを開けません: {error}"))?;
   let stdout_log = log.try_clone().map_err(|error| format!("解析ログを開けません: {error}"))?;
+  let token = generate_api_token();
   let mut child = Command::new(resources.join("python").join("python.exe"))
     .args(["-B", "-m", "backend.server"])
     .current_dir(&resources)
@@ -143,11 +172,12 @@ fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, Strin
     .env("CHORD_SHEET_FFMPEG_DIR", resources.join("ffmpeg"))
     .env("CHORD_SHEET_WHISPER_MODEL", resources.join("model"))
     .env("CHORD_SHEET_PYTHON_UPDATES", data.join("python-updates"))
+    .env("CHORD_SHEET_API_TOKEN", &token)
     .env("NUMBA_CACHE_DIR", data.join("numba-cache"))
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::from(log))
-    .creation_flags(0x08000000)
+    .creation_flags(0x08000000 | 0x00004000)
     .spawn()
     .map_err(|error| format!("解析サーバーを起動できません: {error}"))?;
   let stdout = child.stdout.take().ok_or("解析サーバーの起動状態を取得できません")?;
@@ -164,8 +194,12 @@ fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, Strin
     _ => None,
   };
   if let Some(port) = port {
-    *server = Some(AnalysisServer { child, port });
-    Ok(Some(format!("http://127.0.0.1:{port}")))
+    let info = AnalysisServerInfo {
+      url: format!("http://127.0.0.1:{port}"),
+      token: token.clone(),
+    };
+    *server = Some(AnalysisServer { child, port, token });
+    Ok(Some(info))
   } else {
     let _ = child.kill();
     let _ = child.wait();
@@ -175,7 +209,7 @@ fn start_analysis_server(app: &tauri::AppHandle) -> Result<Option<String>, Strin
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-async fn analysis_server_url(app: tauri::AppHandle) -> Result<Option<String>, String> {
+async fn analysis_server_url(app: tauri::AppHandle) -> Result<Option<AnalysisServerInfo>, String> {
   tauri::async_runtime::spawn_blocking(move || start_analysis_server(&app)).await
     .map_err(|error| format!("解析サーバーの起動処理に失敗しました: {error}"))?
 }

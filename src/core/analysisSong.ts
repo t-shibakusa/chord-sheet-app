@@ -27,6 +27,20 @@ export function createAnalysisSong(
   }
 }
 
+function areVoicingsEqual(
+  a?: Record<string, number>,
+  b?: Record<string, number>,
+): boolean {
+  if (a === b) return true
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a?.[key] !== b?.[key]) return false
+  }
+  return true
+}
+
 export function hasUnsavedSongChanges(song: Song, saved: Song | undefined, multiplier: number): boolean {
   if (!saved || song.id !== saved.id) return true
   return song.title !== saved.title ||
@@ -38,7 +52,7 @@ export function hasUnsavedSongChanges(song: Song, saved: Song | undefined, multi
     song.bpm !== saved.bpm ||
     multiplier !== saved.scrollSpeedMultiplier ||
     song.chordProContent !== saved.chordProContent ||
-    JSON.stringify(song.preferredChordVoicings ?? {}) !== JSON.stringify(saved.preferredChordVoicings ?? {})
+    !areVoicingsEqual(song.preferredChordVoicings, saved.preferredChordVoicings)
 }
 
 export async function saveAndOpenAnalysis(

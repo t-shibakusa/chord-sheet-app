@@ -1,17 +1,50 @@
-import { forwardRef, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
 import { extractYouTubeVideoId } from '../../core/youtube'
 
 interface Props {
   url?: string
+  onTimeUpdate?: (time: number, playing: boolean) => void
 }
 
 export interface YoutubePlayerHandle {
   seekAndPlay: (timestamp: number) => boolean
 }
 
-export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function YoutubePlayer({ url }, ref) {
+export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function YoutubePlayer({ url, onTimeUpdate }, ref) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const playingRef = useRef(false)
   const videoId = url ? extractYouTubeVideoId(url) : null
+
+  useEffect(() => {
+    playingRef.current = false
+    if (!videoId || !onTimeUpdate) return
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== 'https://www.youtube.com' && event.origin !== 'https://www.youtube-nocookie.com') return
+      if (event.source !== iframeRef.current?.contentWindow) return
+      let data: unknown = event.data
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data)
+        } catch {
+          return
+        }
+      }
+      if (!data || typeof data !== 'object') return
+      const payload = data as { event?: string; info?: { playerState?: number; currentTime?: number } }
+      if (payload.event === 'infoDelivery' && payload.info) {
+        if (typeof payload.info.playerState === 'number') {
+          playingRef.current = payload.info.playerState === 1
+        }
+        if (typeof payload.info.currentTime === 'number' && Number.isFinite(payload.info.currentTime)) {
+          onTimeUpdate(payload.info.currentTime, playingRef.current)
+        }
+      }
+    }
+
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [videoId, onTimeUpdate])
 
   useImperativeHandle(ref, () => ({
     seekAndPlay: (timestamp) => {
@@ -25,9 +58,11 @@ export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function You
         JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
         'https://www.youtube.com',
       )
+      playingRef.current = true
+      onTimeUpdate?.(timestamp, true)
       return true
     },
-  }), [videoId])
+  }), [videoId, onTimeUpdate])
 
   if (!videoId) {
     return (
@@ -51,6 +86,15 @@ export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function You
       title="YouTube player"
       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
       allowFullScreen
+      onLoad={() => {
+        const player = iframeRef.current?.contentWindow
+        if (!player) return
+        player.postMessage(JSON.stringify({ event: 'listening', id: 1 }), 'https://www.youtube.com')
+        player.postMessage(
+          JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
+          'https://www.youtube.com',
+        )
+      }}
     />
   )
 })

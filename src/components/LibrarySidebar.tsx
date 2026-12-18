@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { canMoveTo, childrenOf, materializeLibrary, moveEntry, removeFolder, type LibraryEntry } from '../core/library'
 import { songDb } from '../db/songDb'
 import type { Song } from '../types/song'
 
 interface Props {
   songs: Song[]
+  deletedCount?: number
   selectedId?: string
   refreshKey: number
+  mobileOpen?: boolean
+  onCloseMobile?: () => void
   onSelect: (id: string) => void
   onNew: () => void
   onDelete: (song: Song) => void
+  onOpenTrash?: () => void
   onError: (message: string) => void
 }
 
@@ -18,10 +22,23 @@ type Dialog =
   | { kind: 'rename'; entry: Extract<LibraryEntry, { kind: 'folder' }> }
   | { kind: 'move'; entry: LibraryEntry }
 
-export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew, onDelete, onError }: Props) {
+export const LibrarySidebar = memo(function LibrarySidebar({
+  songs,
+  deletedCount = 0,
+  selectedId,
+  refreshKey,
+  mobileOpen = false,
+  onCloseMobile,
+  onSelect,
+  onNew,
+  onDelete,
+  onOpenTrash,
+  onError,
+}: Props) {
   const [storedEntries, setStoredEntries] = useState<LibraryEntry[]>([])
   const [loadedKey, setLoadedKey] = useState<number>()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [query, setQuery] = useState('')
   const [menuId, setMenuId] = useState<string>()
   const [dialog, setDialog] = useState<Dialog>()
   const [name, setName] = useState('')
@@ -31,9 +48,20 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
   const [busy, setBusy] = useState(false)
   const sidebarRef = useRef<HTMLElement>(null)
   const loaded = loadedKey === refreshKey
-  const entries = materializeLibrary(storedEntries, songs)
-  const songsById = new Map(songs.map((song) => [song.id, song]))
-  const visibleEntries = entries.filter((entry) => entry.kind === 'folder' || songsById.has(entry.songId))
+  const entries = useMemo(() => materializeLibrary(storedEntries, songs), [storedEntries, songs])
+  const songsById = useMemo(() => new Map(songs.map((song) => [song.id, song])), [songs])
+  const visibleEntries = useMemo(
+    () => entries.filter((entry) => entry.kind === 'folder' || songsById.has(entry.songId)),
+    [entries, songsById],
+  )
+  const normalizedQuery = query.trim().toLowerCase()
+  const filteredSongs = useMemo(() => {
+    if (!normalizedQuery) return []
+    return songs.filter((song) =>
+      song.title.toLowerCase().includes(normalizedQuery) ||
+      song.artist.toLowerCase().includes(normalizedQuery),
+    )
+  }, [songs, normalizedQuery])
 
   useEffect(() => {
     let active = true
@@ -56,8 +84,13 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
       parents.add(parentId)
       parentId = visibleEntries.find((entry) => entry.id === parentId && entry.kind === 'folder')?.parentId
     }
-    if (parents.size) setExpanded((current) => new Set([...current, ...parents]))
-  }, [selectedId, loaded])
+    if (parents.size) {
+      setExpanded((current) => {
+        const missing = Array.from(parents).some((id) => !current.has(id))
+        return missing ? new Set([...current, ...parents]) : current
+      })
+    }
+  }, [selectedId, loaded, visibleEntries])
 
   useEffect(() => {
     if (!menuId) return
@@ -262,32 +295,93 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
   }
 
   return (
-    <aside ref={sidebarRef} className="song-sidebar p-3" aria-label="保存済み譜面">
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-950/40 md:hidden"
+          aria-hidden="true"
+          onClick={onCloseMobile}
+        />
+      )}
+      <aside
+        ref={sidebarRef}
+        className={`song-sidebar p-3 ${mobileOpen ? 'fixed inset-y-0 left-0 z-40 w-64 overflow-y-auto shadow-2xl md:static md:w-auto md:shadow-none' : 'hidden md:block'}`}
+        aria-label="保存済み譜面"
+      >
+        {mobileOpen && onCloseMobile && (
+          <div className="mb-2 flex items-center justify-between border-b pb-2 md:hidden">
+            <span className="text-sm font-bold">譜面ライブラリ</span>
+            <button type="button" className="menu-button" onClick={onCloseMobile}>閉じる</button>
+          </div>
+        )}
       <button className="button-primary new-song-button mb-3 w-full" onClick={onNew}>
         新規譜面 <span className="new-song-note" aria-hidden="true">♪</span>
       </button>
+      <div className="mb-2">
+        <input
+          type="search"
+          aria-label="譜面を検索"
+          placeholder="曲名・アーティスト検索"
+          className="w-full px-2 py-1 text-xs"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </div>
       <div className="library-heading">
         <span>譜面一覧</span>
         <button type="button" disabled={!loaded || busy} onClick={() => { setName(''); setDialog({ kind: 'create', parentId: null }) }}>＋ フォルダ</button>
       </div>
-      <div className="library-root" onDragOver={(event) => {
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        setDropTarget((current) => current?.id === 'root' ? current : { id: 'root', placement: 'inside' })
-      }}
-        onDrop={(event) => {
+      {normalizedQuery ? (
+        <div className="pt-2">
+          {filteredSongs.length === 0 ? (
+            <p className="muted-text text-xs">該当する譜面はありません</p>
+          ) : (
+            <ul className="library-list">
+              {filteredSongs.map((item) => (
+                <li key={item.id}>
+                  <div className={`library-row ${item.id === selectedId ? 'is-selected' : ''}`}>
+                    <span className="song-note" aria-hidden="true">♪</span>
+                    <button type="button" className="library-label" title={item.title} onClick={() => onSelect(item.id)}>
+                      <span className="block truncate">{item.title || '無題'}</span>
+                      {item.artist && <span className="muted-text block truncate text-xs">{item.artist}</span>}
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div className="library-root" onDragOver={(event) => {
           event.preventDefault()
-          const id = event.dataTransfer.getData('text/plain')
-          setDraggingId(undefined)
-          setDropTarget(undefined)
-          if (id) move(id, null)
-        }}>
-        <span className={`library-root-label ${dropTarget?.id === 'root' ? 'is-drop-root' : ''}`}>
-          {draggingId ? 'ルートにドロップ' : 'ルート'}
-        </span>
-        {songs.length === 0 && !visibleEntries.some((entry) => entry.kind === 'folder') && <p className="muted-text text-sm">保存済みの譜面はありません</p>}
-        {renderEntries(null)}
-      </div>
+          event.dataTransfer.dropEffect = 'move'
+          setDropTarget((current) => current?.id === 'root' ? current : { id: 'root', placement: 'inside' })
+        }}
+          onDrop={(event) => {
+            event.preventDefault()
+            const id = event.dataTransfer.getData('text/plain')
+            setDraggingId(undefined)
+            setDropTarget(undefined)
+            if (id) move(id, null)
+          }}>
+          <span className={`library-root-label ${dropTarget?.id === 'root' ? 'is-drop-root' : ''}`}>
+            {draggingId ? 'ルートにドロップ' : 'ルート'}
+          </span>
+          {songs.length === 0 && !visibleEntries.some((entry) => entry.kind === 'folder') && <p className="muted-text text-sm">保存済みの譜面はありません</p>}
+          {renderEntries(null)}
+        </div>
+      )}
+      {onOpenTrash && (
+        <div className="mt-3 border-t pt-2">
+          <button
+            type="button"
+            className="menu-button w-full text-left"
+            onClick={onOpenTrash}
+          >
+            ゴミ箱{deletedCount > 0 ? ` (${deletedCount})` : ''}
+          </button>
+        </div>
+      )}
       {dialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
           <form className="dialog-card w-full max-w-lg p-5 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="library-dialog-title" onSubmit={submitDialog}
@@ -322,6 +416,7 @@ export function LibrarySidebar({ songs, selectedId, refreshKey, onSelect, onNew,
           </form>
         </div>
       )}
-    </aside>
+      </aside>
+    </>
   )
-}
+})

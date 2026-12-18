@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)]
     [string]$ImagePath
 )
@@ -42,10 +42,49 @@ try {
     $bitmap = Wait-Operation ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
     try {
         $result = Wait-Operation ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-        $text = ($result.Lines | ForEach-Object {
-            $_.Text -replace '(?<=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])[\t ]+(?=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])', ''
-        }) -join "`n"
-        [Console]::Out.Write((ConvertTo-Json -Compress -InputObject @{ text = $text }))
+        $jaSpacePattern = '(?<=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])[\t ]+(?=[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}])'
+        $lines = @()
+        $textLines = @()
+        foreach ($line in $result.Lines) {
+            $cleanedText = $line.Text -replace $jaSpacePattern, ''
+            $textLines += $cleanedText
+            $words = @()
+            $minX = [double]::PositiveInfinity
+            $minY = [double]::PositiveInfinity
+            $maxX = [double]::NegativeInfinity
+            $maxY = [double]::NegativeInfinity
+            foreach ($word in $line.Words) {
+                $rect = $word.BoundingRect
+                $wx = [Math]::Round([double]$rect.X, 1)
+                $wy = [Math]::Round([double]$rect.Y, 1)
+                $ww = [Math]::Round([double]$rect.Width, 1)
+                $wh = [Math]::Round([double]$rect.Height, 1)
+                if ($wx -lt $minX) { $minX = $wx }
+                if ($wy -lt $minY) { $minY = $wy }
+                if (($wx + $ww) -gt $maxX) { $maxX = $wx + $ww }
+                if (($wy + $wh) -gt $maxY) { $maxY = $wy + $wh }
+                $words += @{
+                    text = $word.Text
+                    x = $wx
+                    y = $wy
+                    width = $ww
+                    height = $wh
+                }
+            }
+            if ($words.Count -eq 0) {
+                $minX = 0; $minY = 0; $maxX = 0; $maxY = 0
+            }
+            $lines += @{
+                text = $cleanedText
+                x = [Math]::Round($minX, 1)
+                y = [Math]::Round($minY, 1)
+                width = [Math]::Round([Math]::Max(0, $maxX - $minX), 1)
+                height = [Math]::Round([Math]::Max(0, $maxY - $minY), 1)
+                words = @($words)
+            }
+        }
+        $text = $textLines -join "`n"
+        [Console]::Out.Write((ConvertTo-Json -Compress -Depth 6 -InputObject @{ text = $text; lines = @($lines) }))
     } finally {
         $bitmap.Dispose()
     }

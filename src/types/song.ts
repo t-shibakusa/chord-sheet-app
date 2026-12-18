@@ -17,6 +17,11 @@ export interface Song {
   updatedAt: string
 }
 
+export interface LyricSegment {
+  text: string
+  ruby?: string
+}
+
 export interface ParsedLine {
   type: 'lyric-chord' | 'comment' | 'empty'
   rawText: string
@@ -26,6 +31,7 @@ export interface ParsedLine {
     syncopation?: boolean
     lyric: string
     ruby?: string
+    lyricSegments?: LyricSegment[]
     timestamp?: number
   }>
   repeatMarker?: 'start' | 'end' | 'both'

@@ -1,11 +1,14 @@
 import json
 import io
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("NUMBA_CACHE_DIR", str(Path(tempfile.gettempdir()) / "chord-sheet-numba-cache"))
 
 import librosa
 import numpy as np
@@ -53,7 +56,13 @@ class AnalysisTests(unittest.TestCase):
                     patch.dict(main.os.environ, {"CHORD_SHEET_WHISPER_MODEL": path}), \
                     patch("faster_whisper.WhisperModel", return_value=model) as constructor:
                 self.assertEqual(main.transcribe_audio(Path("audio.wav")), [])
-            constructor.assert_called_once_with(expected, device="cpu", compute_type="int8", local_files_only=True)
+            constructor.assert_called_once_with(
+                expected,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=main.get_whisper_cpu_threads(),
+                local_files_only=True,
+            )
 
     def test_bundled_ytdlp_updates_target_user_data(self):
         completed = subprocess.CompletedProcess([], 0, stdout="updated", stderr="")
@@ -377,6 +386,175 @@ class AnalysisTests(unittest.TestCase):
                     self.assertEqual(json.loads((directory / "result.json").read_text())["chordPro"], "old")
                     self.assertTrue((directory / "result-btc.json").exists())
                 self.assertEqual([call.args[1] for call in analyze.call_args_list], ["btc", "btc"])
+
+    def test_cancelled_job_stops_whisper_and_is_not_overwritten(self):
+        cancel_event = main.threading.Event()
+        def segment_generator():
+            yield SimpleNamespace(text="one", start=0.0, end=1.0, words=[])
+            cancel_event.set()
+            yield SimpleNamespace(text="two", start=1.0, end=2.0, words=[])
+
+        fake_model = SimpleNamespace(transcribe=lambda *args, **kwargs: (segment_generator(), None))
+        with patch.dict("sys.modules", {"faster_whisper": SimpleNamespace(WhisperModel=MagicMock(return_value=fake_model))}):
+            with self.assertRaises(main.JobCancelled):
+                main.transcribe_audio(Path("audio.wav"), cancel_event)
+
+        with patch.object(main, "jobs", {"j1": {"id": "j1", "status": "cancelled"}}):
+            main.update_job("j1", status="completed", progress=100)
+            self.assertEqual(main.jobs["j1"]["status"], "cancelled")
+
+    def test_cleanup_old_jobs_removes_expired_finished_jobs_only(self):
+        with patch.object(main, "jobs", {
+            "old-done": {"status": "completed"},
+            "fresh-done": {"status": "completed"},
+            "old-running": {"status": "running"},
+        }), patch.object(main, "job_timestamps", {
+            "old-done": 10.0,
+            "fresh-done": 2000.0,
+            "old-running": 10.0,
+        }), patch.object(main, "job_cancels", {}):
+            main.cleanup_old_jobs(now=2100.0)
+            self.assertNotIn("old-done", main.jobs)
+            self.assertIn("fresh-done", main.jobs)
+            self.assertIn("old-running", main.jobs)
+
+    def test_video_id_parsing_and_health_endpoint(self):
+        for url in (
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/shorts/dQw4w9WgXcQ",
+            "https://music.youtube.com/embed/dQw4w9WgXcQ",
+        ):
+            self.assertEqual(main.get_video_id(url), "dQw4w9WgXcQ")
+        with self.assertRaises(HTTPException):
+            main.get_video_id("https://example.com/watch?v=dQw4w9WgXcQ")
+
+        with patch.dict(main.os.environ, {"CHORD_SHEET_API_TOKEN": "tok-123"}):
+            h = main.health()
+            self.assertTrue(h["sheetOcr"])
+            self.assertTrue(h["tokenProtected"])
+
+    def test_api_token_middleware_enforces_token_when_configured(self):
+        def run_coro(coro):
+            try:
+                coro.send(None)
+            except StopIteration as stop:
+                return stop.value
+            raise AssertionError("Coroutine unexpectedly suspended")
+
+        async def call_next(_request):
+            return main.JSONResponse({"ok": True})
+
+        def make_request(method: str, token: str | None = None):
+            headers = {"X-Chord-Sheet-Token": token} if token is not None else {}
+            return SimpleNamespace(method=method, headers=headers)
+
+        with patch.dict(main.os.environ, {"CHORD_SHEET_API_TOKEN": "secret-xyz"}):
+            denied = run_coro(main.verify_api_token(make_request("POST"), call_next))
+            self.assertEqual(denied.status_code, 401)
+            wrong = run_coro(main.verify_api_token(make_request("POST", "wrong"), call_next))
+            self.assertEqual(wrong.status_code, 401)
+            allowed = run_coro(main.verify_api_token(make_request("POST", "secret-xyz"), call_next))
+            self.assertEqual(allowed.status_code, 200)
+            preflight = run_coro(main.verify_api_token(make_request("OPTIONS"), call_next))
+            self.assertEqual(preflight.status_code, 200)
+
+    def test_job_endpoints_cache_clear_atomic_write_and_ytdlp_lock(self):
+        def run_coro(coro):
+            try:
+                coro.send(None)
+            except StopIteration as stop:
+                return stop.value
+            raise AssertionError("Coroutine unexpectedly suspended")
+
+        def make_upload(data: bytes, filename: str):
+            async def read(_size: int = -1):
+                return data
+            return SimpleNamespace(filename=filename, read=read)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            cache = Path(temp_dir)
+            target = cache / "sub" / "data.json"
+            main.write_json_atomic(target, {"key": "値"})
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"key": "値"})
+
+            with patch.object(main, "CACHE_DIR", cache), \
+                    patch.object(main, "jobs", {}), \
+                    patch.object(main, "job_cancels", {}), \
+                    patch.object(main, "job_processes", {}), \
+                    patch.object(main, "job_timestamps", {}), \
+                    patch.object(main, "analyze_audio") as fake_analyze_audio, \
+                    patch.object(main, "analyze_local_file") as fake_analyze_local:
+                extracted = main.extract(main.ExtractRequest(url="https://youtu.be/dQw4w9WgXcQ", chordModel="none"))
+                jid = extracted["jobId"]
+                self.assertIn(main.get_job(jid)["status"], {"queued", "running", "completed"})
+                fake_analyze_audio.assert_called_once()
+
+                fake_proc = MagicMock()
+                fake_proc.poll.return_value = None
+                main.job_processes[jid] = fake_proc
+                self.assertEqual(main.cancel_job(jid), {"status": "cancelled"})
+                fake_proc.terminate.assert_called_once()
+
+                with self.assertRaises(HTTPException) as err:
+                    main.get_job("nonexistent")
+                self.assertEqual(err.exception.status_code, 404)
+
+                with self.assertRaises(HTTPException) as err:
+                    main.cancel_job("nonexistent")
+                self.assertEqual(err.exception.status_code, 404)
+
+                good_upload = make_upload(b"wavdata", "song.wav")
+                analyzed = run_coro(main.analyze_file(good_upload, chord_model="none", lyrics=None))
+                self.assertIn("jobId", analyzed)
+                fake_analyze_local.assert_called_once()
+
+                bad_upload = make_upload(b"data", "song.txt")
+                with self.assertRaises(HTTPException) as err:
+                    run_coro(main.analyze_file(bad_upload, chord_model="none", lyrics=None))
+                self.assertEqual(err.exception.status_code, 400)
+
+                cleared = main.clear_cache()
+                self.assertGreaterEqual(cleared["removed"], 1)
+
+        with patch.object(main, "_ytdlp_update_lock", MagicMock(acquire=MagicMock(return_value=False))):
+            with self.assertRaises(HTTPException) as err:
+                main.update_ytdlp()
+            self.assertEqual(err.exception.status_code, 409)
+
+    @unittest.skipUnless(main.sys.platform == "win32", "Windows OCR is required")
+    def test_ocr_sheet_returns_lines_and_coordinates(self):
+        ocr_payload = json.dumps({
+            "text": "C G\n歌詞",
+            "lines": [{"text": "C G", "x": 0, "y": 0, "width": 50, "height": 20, "words": []}],
+        })
+        upload = UploadFile(file=io.BytesIO(b"image"), filename="sheet.png", headers=Headers({"content-type": "image/png"}))
+        with patch.object(main.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=ocr_payload, stderr="")):
+            res = main.recognize_sheet_image(upload)
+        self.assertEqual(res["text"], "C G\n歌詞")
+        self.assertEqual(len(res["lines"]), 1)
+
+    def test_whisper_cpu_threads_and_idle_unload(self):
+        with patch.dict(main.os.environ, {"CHORD_SHEET_CPU_THREADS": "2"}):
+            self.assertEqual(main.get_whisper_cpu_threads(), 2)
+        with patch.dict(main.os.environ, {"CHORD_SHEET_CPU_THREADS": "99"}):
+            self.assertEqual(main.get_whisper_cpu_threads(), 16)
+        with patch.dict(main.os.environ, {"CHORD_SHEET_WHISPER_IDLE_SECONDS": "60"}):
+            with patch.object(main, "_whisper_model_cache", {("small", 1): object(), ("small", 2): object()}), \
+                    patch.object(main, "_whisper_last_used", {("small", 1): 100.0, ("small", 2): 190.0}), \
+                    patch.object(main, "_active_transcriptions", 0), \
+                    patch.object(main, "_schedule_whisper_unload"):
+                evicted = main.unload_idle_whisper_models(now=200.0)
+                self.assertEqual(evicted, 1)
+                self.assertNotIn(("small", 1), main._whisper_model_cache)
+                self.assertIn(("small", 2), main._whisper_model_cache)
+
+            with patch.object(main, "_whisper_model_cache", {("small", 1): object()}), \
+                    patch.object(main, "_whisper_last_used", {("small", 1): 0.0}), \
+                    patch.object(main, "_active_transcriptions", 1), \
+                    patch.object(main, "_schedule_whisper_unload"):
+                self.assertEqual(main.unload_idle_whisper_models(now=999.0), 0)
+                self.assertIn(("small", 1), main._whisper_model_cache)
 
 
 if __name__ == "__main__":

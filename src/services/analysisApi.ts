@@ -1,20 +1,48 @@
 import type { AnalysisJob, ExtractResponse } from '../types/api'
+import type { OcrLine } from '../core/ocrSheet'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
 const API_BASE = 'http://127.0.0.1:8000'
+const DEV_TOKEN_STORAGE_KEY = 'chord-sheet:api-token'
 export type ChordModel = 'simple' | 'btc' | 'none'
 
+type BundledServerResponse = string | { url: string; token?: string } | null
+
+function readDevToken(): string | undefined {
+  try {
+    const token = globalThis.localStorage?.getItem(DEV_TOKEN_STORAGE_KEY)?.trim()
+    return token || undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function analysisFetch(path: string, init?: RequestInit): Promise<Response> {
-  let bundledServer: string | null = null
+  let bundledUrl: string | null = null
+  let apiToken: string | undefined = readDevToken()
   if (isTauri() && /Windows/i.test(navigator.userAgent)) {
     try {
-      bundledServer = await invoke<string | null>('analysis_server_url')
+      const response = await invoke<BundledServerResponse>('analysis_server_url')
+      if (typeof response === 'string') {
+        bundledUrl = response
+      } else if (response && typeof response === 'object' && typeof response.url === 'string') {
+        bundledUrl = response.url
+        if (response.token) apiToken = response.token
+      }
     } catch (error) {
       throw new Error(typeof error === 'string' ? error : '解析サーバーの起動に失敗しました', { cause: error })
     }
   }
+
+  let requestInit = init
+  if (apiToken) {
+    const headers = new Headers(init?.headers)
+    headers.set('X-Chord-Sheet-Token', apiToken)
+    requestInit = { ...init, headers }
+  }
+
   try {
-    return await fetch(`${bundledServer ?? API_BASE}${path}`, init)
+    return await fetch(`${bundledUrl ?? API_BASE}${path}`, requestInit)
   } catch (error) {
     if (error instanceof TypeError) {
       throw new Error('解析サーバーに接続できません。サーバーの起動と接続設定を確認してください', { cause: error })
@@ -58,6 +86,26 @@ export async function recognizeLyricsImage(file: File): Promise<string> {
     throw new Error('画像の文字起こし結果が不正です')
   }
   return result.text
+}
+
+export async function recognizeSheetImage(file: File): Promise<{ text: string; lines: OcrLine[] }> {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await analysisFetch('/api/ocr-sheet', { method: 'POST', body: formData })
+  if (response.status === 404) {
+    const text = await recognizeLyricsImage(file)
+    return { text, lines: [] }
+  }
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null)
+    throw new Error(detail?.detail ?? `画像の解析に失敗しました (${response.status})`)
+  }
+  const result: unknown = await response.json()
+  if (!result || typeof result !== 'object' || !('text' in result) || typeof result.text !== 'string') {
+    throw new Error('画像の解析結果が不正です')
+  }
+  const lines = 'lines' in result && Array.isArray(result.lines) ? (result.lines as OcrLine[]) : []
+  return { text: result.text, lines }
 }
 
 export async function startAnalysis(url: string, chordModel: ChordModel = 'simple', lyrics?: string): Promise<ExtractResponse> {

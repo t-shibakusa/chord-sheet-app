@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import gc
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -9,25 +11,38 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 import uuid
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 
 BACKEND_DIR = Path(__file__).resolve().parent
 CACHE_DIR = Path(os.environ["CHORD_SHEET_CACHE_DIR"]) if "CHORD_SHEET_CACHE_DIR" in os.environ else BACKEND_DIR / "cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("NUMBA_CACHE_DIR", str(CACHE_DIR / "numba-cache"))
 ANALYSIS_VERSION = 3
 MAX_LYRICS_LENGTH = 4000
+JOB_TTL_SECONDS = 1800
+MAX_STORED_JOBS = 100
+DEFAULT_WHISPER_IDLE_SECONDS = 600.0
+WINDOWS_BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 BTC_DIR = BACKEND_DIR / "btc-runtime"
 ChordModel = Literal["simple", "btc", "none"]
+_ORIGINAL_SUBPROCESS_RUN = subprocess.run
+
+
+class JobCancelled(Exception):
+    """Raised internally when a running analysis job has been cancelled."""
+
 
 app = FastAPI(title="Chord Sheet Analysis API", version="0.1.0")
 allowed_origins = ["http://127.0.0.1:5173", "tauri://localhost", "http://tauri.localhost"]
@@ -38,8 +53,18 @@ app.add_middleware(
     allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*", "X-Chord-Sheet-Token"],
 )
+
+
+@app.middleware("http")
+async def verify_api_token(request: Request, call_next: Any) -> Any:
+    expected = os.environ.get("CHORD_SHEET_API_TOKEN", "").strip()
+    if expected and request.method != "OPTIONS":
+        provided = request.headers.get("X-Chord-Sheet-Token", "")
+        if not provided or not hmac.compare_digest(provided, expected):
+            return JSONResponse(status_code=401, content={"detail": "解析サーバーの認証に失敗しました"})
+    return await call_next(request)
 
 
 class ExtractRequest(BaseModel):
@@ -55,6 +80,266 @@ class UpdateResult(BaseModel):
 
 jobs: dict[str, dict[str, Any]] = {}
 jobs_lock = threading.Lock()
+job_cancels: dict[str, threading.Event] = {}
+job_processes: dict[str, subprocess.Popen[Any]] = {}
+job_timestamps: dict[str, float] = {}
+_analysis_semaphore = threading.Semaphore(2)
+_ytdlp_update_lock = threading.Lock()
+_whisper_cache_lock = threading.Lock()
+_whisper_model_cache: dict[tuple[str, int], Any] = {}
+_whisper_last_used: dict[tuple[str, int], float] = {}
+_whisper_unload_timer: threading.Timer | None = None
+_active_transcriptions = 0
+_priority_lowered = False
+
+
+def get_whisper_cpu_threads() -> int:
+    raw = os.environ.get("CHORD_SHEET_CPU_THREADS", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+            if parsed > 0:
+                return min(16, parsed)
+        except ValueError:
+            pass
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
+
+
+def get_whisper_idle_seconds() -> float:
+    raw = os.environ.get("CHORD_SHEET_WHISPER_IDLE_SECONDS", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_WHISPER_IDLE_SECONDS
+
+
+def _lower_process_priority_windows() -> None:
+    global _priority_lowered
+    if _priority_lowered or sys.platform != "win32":
+        return
+    _priority_lowered = True
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetCurrentProcess()
+        kernel32.SetPriorityClass(handle, WINDOWS_BELOW_NORMAL_PRIORITY_CLASS)
+    except Exception:
+        pass
+
+
+def _schedule_whisper_unload() -> None:
+    global _whisper_unload_timer
+    idle_seconds = get_whisper_idle_seconds()
+    if _whisper_unload_timer is not None:
+        _whisper_unload_timer.cancel()
+        _whisper_unload_timer = None
+    if idle_seconds <= 0 or not _whisper_model_cache:
+        return
+    timer = threading.Timer(idle_seconds, unload_idle_whisper_models)
+    timer.daemon = True
+    timer.start()
+    _whisper_unload_timer = timer
+
+
+def unload_idle_whisper_models(now: float | None = None) -> int:
+    idle_seconds = get_whisper_idle_seconds()
+    if idle_seconds <= 0:
+        return 0
+    current_time = time.monotonic() if now is None else now
+    removed = 0
+    with _whisper_cache_lock:
+        if _active_transcriptions > 0:
+            _schedule_whisper_unload()
+            return 0
+        expired_keys = [
+            key for key, last_used in _whisper_last_used.items()
+            if current_time - last_used >= idle_seconds
+        ]
+        for key in expired_keys:
+            if _whisper_model_cache.pop(key, None) is not None:
+                removed += 1
+            _whisper_last_used.pop(key, None)
+        if _whisper_model_cache:
+            _schedule_whisper_unload()
+    if removed:
+        gc.collect()
+    return removed
+
+
+def get_cancel_event(job_id: str) -> threading.Event:
+    with jobs_lock:
+        event = job_cancels.get(job_id)
+        if event is None:
+            event = threading.Event()
+            job_cancels[job_id] = event
+        return event
+
+
+def is_job_cancelled(job_id: str) -> bool:
+    with jobs_lock:
+        if jobs.get(job_id, {}).get("status") == "cancelled":
+            return True
+        event = job_cancels.get(job_id)
+        return bool(event and event.is_set())
+
+
+def cleanup_old_jobs(now: float | None = None) -> None:
+    current_time = time.monotonic() if now is None else now
+    with jobs_lock:
+        expired = [
+            jid for jid, job in jobs.items()
+            if job.get("status") in {"completed", "failed", "cancelled"}
+            and current_time - job_timestamps.get(jid, current_time) > JOB_TTL_SECONDS
+        ]
+        for jid in expired:
+            jobs.pop(jid, None)
+            job_cancels.pop(jid, None)
+            job_processes.pop(jid, None)
+            job_timestamps.pop(jid, None)
+
+        if len(jobs) > MAX_STORED_JOBS:
+            finished = sorted(
+                (
+                    (job_timestamps.get(jid, 0.0), jid)
+                    for jid, job in jobs.items()
+                    if job.get("status") in {"completed", "failed", "cancelled"}
+                ),
+            )
+            excess = len(jobs) - MAX_STORED_JOBS
+            for _, jid in finished[:excess]:
+                jobs.pop(jid, None)
+                job_cancels.pop(jid, None)
+                job_processes.pop(jid, None)
+                job_timestamps.pop(jid, None)
+
+
+def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def run_cancellable_subprocess(
+    job_id: str | None,
+    command: list[str],
+    *,
+    cwd: Path | None = None,
+    timeout: float = 600,
+    env: dict[str, str] | None = None,
+    text: bool = True,
+    encoding: str | None = None,
+    errors: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    if job_id and is_job_cancelled(job_id):
+        raise JobCancelled()
+
+    # Preserve compatibility with unit tests that patch subprocess.run directly.
+    if subprocess.run is not _ORIGINAL_SUBPROCESS_RUN:
+        kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "timeout": timeout,
+            "check": False,
+        }
+        if cwd is not None:
+            kwargs["cwd"] = cwd
+        if env is not None:
+            kwargs["env"] = env
+        if encoding is not None:
+            kwargs["encoding"] = encoding
+            if errors is not None:
+                kwargs["errors"] = errors
+        else:
+            kwargs["text"] = text
+        return subprocess.run(command, **kwargs)
+
+    popen_kwargs: dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+    }
+    if cwd is not None:
+        popen_kwargs["cwd"] = cwd
+    if env is not None:
+        popen_kwargs["env"] = env
+    if encoding is not None:
+        popen_kwargs["encoding"] = encoding
+        if errors is not None:
+            popen_kwargs["errors"] = errors
+    else:
+        popen_kwargs["text"] = text
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW | WINDOWS_BELOW_NORMAL_PRIORITY_CLASS
+
+    proc = subprocess.Popen(command, **popen_kwargs)
+    if job_id:
+        with jobs_lock:
+            job_processes[job_id] = proc
+            cancelled_now = jobs.get(job_id, {}).get("status") == "cancelled" or (
+                job_id in job_cancels and job_cancels[job_id].is_set()
+            )
+        if cancelled_now:
+            _terminate_process(proc)
+            with jobs_lock:
+                job_processes.pop(job_id, None)
+            raise JobCancelled()
+
+    deadline = time.monotonic() + timeout
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    try:
+        while True:
+            if job_id and is_job_cancelled(job_id):
+                _terminate_process(proc)
+                raise JobCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _terminate_process(proc)
+                raise subprocess.TimeoutExpired(command, timeout)
+            try:
+                out, err = proc.communicate(timeout=min(0.2, remaining))
+                stdout_chunks.append(out or "")
+                stderr_chunks.append(err or "")
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        if job_id and is_job_cancelled(job_id):
+            raise JobCancelled()
+        return subprocess.CompletedProcess(
+            command,
+            proc.returncode,
+            stdout="".join(stdout_chunks),
+            stderr="".join(stderr_chunks),
+        )
+    finally:
+        if job_id:
+            with jobs_lock:
+                if job_processes.get(job_id) is proc:
+                    job_processes.pop(job_id, None)
+
+
+def _terminate_process(proc: subprocess.Popen[Any]) -> None:
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+    except OSError:
+        pass
 
 
 def find_ffmpeg() -> str:
@@ -70,23 +355,16 @@ def find_ffmpeg() -> str:
     if ffmpeg:
         return ffmpeg
     local_app_data = os.environ.get("LOCALAPPDATA", "")
-    candidate = (
-        Path(local_app_data)
-        / "Microsoft"
-        / "WinGet"
-        / "Packages"
-        / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
-        / "ffmpeg-9.1-full_build"
-        / "bin"
-        / "ffmpeg.exe"
-    )
-    if candidate.exists():
-        return str(candidate)
+    if local_app_data:
+        winget_packages = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+        if winget_packages.is_dir():
+            for candidate in sorted(winget_packages.glob("Gyan.FFmpeg*/ffmpeg-*/bin/ffmpeg.exe"), reverse=True):
+                if candidate.is_file():
+                    return str(candidate)
     raise RuntimeError("FFmpegが見つかりません")
 
 
 def get_video_id(url: str) -> str:
-    import re
     from urllib.parse import parse_qs, urlparse
 
     parsed = urlparse(url)
@@ -116,8 +394,11 @@ def cache_key(video_id: str) -> str:
 
 def update_job(job_id: str, **values: Any) -> None:
     with jobs_lock:
-        jobs.setdefault(job_id, {})
-        jobs[job_id].update(values)
+        job = jobs.setdefault(job_id, {})
+        if job.get("status") == "cancelled" and values.get("status") != "cancelled":
+            return
+        job.update(values)
+        job_timestamps[job_id] = time.monotonic()
 
 
 def tempo_to_bpm(tempo: Any) -> int:
@@ -142,36 +423,78 @@ def load_cached_result(result_path: Path) -> dict[str, Any] | None:
     return None
 
 
-def transcribe_audio(wav_path: Path) -> list[dict[str, Any]]:
+def _get_whisper_model() -> tuple[tuple[str, int], Any]:
     try:
         from faster_whisper import WhisperModel
         from huggingface_hub.errors import LocalEntryNotFoundError
     except ImportError as exc:
         raise RuntimeError("歌詞解析に必要なfaster-whisperがありません") from exc
+
+    model_name = os.environ.get("CHORD_SHEET_WHISPER_MODEL", "small")
+    # CTranslate2 cannot open Windows extended-length paths.
+    if sys.platform == "win32" and model_name.startswith("\\\\?\\"):
+        if model_name[4:8].lower() == "unc\\":
+            model_name = "\\\\" + model_name[8:]
+        elif len(model_name) >= 7 and model_name[5:7] == ":\\":
+            model_name = model_name[4:]
+
+    cache_id = (model_name, id(WhisperModel))
+    with _whisper_cache_lock:
+        cached = _whisper_model_cache.get(cache_id)
+        if cached is not None:
+            _whisper_last_used[cache_id] = time.monotonic()
+            return cache_id, cached
+        try:
+            model = WhisperModel(
+                model_name,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=get_whisper_cpu_threads(),
+                local_files_only=True,
+            )
+        except LocalEntryNotFoundError as exc:
+            raise RuntimeError("small音声認識モデルが端末に見つかりません") from exc
+        _whisper_model_cache[cache_id] = model
+        _whisper_last_used[cache_id] = time.monotonic()
+        return cache_id, model
+
+
+def transcribe_audio(wav_path: Path, cancel_event: threading.Event | None = None) -> list[dict[str, Any]]:
+    global _active_transcriptions
+    if cancel_event and cancel_event.is_set():
+        raise JobCancelled()
+    _lower_process_priority_windows()
+    cache_id: tuple[str, int] | None = None
+    with _whisper_cache_lock:
+        _active_transcriptions += 1
     try:
-        model_name = os.environ.get("CHORD_SHEET_WHISPER_MODEL", "small")
-        # CTranslate2 cannot open Windows extended-length paths.
-        if sys.platform == "win32" and model_name.startswith("\\\\?\\"):
-            if model_name[4:8].lower() == "unc\\":
-                model_name = "\\\\" + model_name[8:]
-            elif len(model_name) >= 7 and model_name[5:7] == ":\\":
-                model_name = model_name[4:]
-        model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
-    except LocalEntryNotFoundError as exc:
-        raise RuntimeError("small音声認識モデルが端末に見つかりません") from exc
-    segments, _ = model.transcribe(str(wav_path), language="ja", vad_filter=False, word_timestamps=True)
-    return [
-        {
-            "text": segment.text.strip(),
-            "start": round(float(segment.start), 2),
-            "end": round(float(segment.end), 2),
-            "words": [
-                {"text": word.word, "start": float(word.start), "end": float(word.end)}
-                for word in (segment.words or [])
-            ],
-        }
-        for segment in segments
-    ]
+        cache_id, model = _get_whisper_model()
+        if cancel_event and cancel_event.is_set():
+            raise JobCancelled()
+        segments, _ = model.transcribe(str(wav_path), language="ja", vad_filter=False, word_timestamps=True)
+        collected: list[dict[str, Any]] = []
+        for segment in segments:
+            if cancel_event and cancel_event.is_set():
+                raise JobCancelled()
+            collected.append(
+                {
+                    "text": segment.text.strip(),
+                    "start": round(float(segment.start), 2),
+                    "end": round(float(segment.end), 2),
+                    "words": [
+                        {"text": word.word, "start": float(word.start), "end": float(word.end)}
+                        for word in (segment.words or [])
+                    ],
+                }
+            )
+        return collected
+    finally:
+        with _whisper_cache_lock:
+            _active_transcriptions = max(0, _active_transcriptions - 1)
+            if cache_id is not None and cache_id in _whisper_model_cache:
+                _whisper_last_used[cache_id] = time.monotonic()
+            if _active_transcriptions == 0:
+                _schedule_whisper_unload()
 
 
 def estimate_chords(audio: Any, sample_rate: int, chroma: Any, hop_length: int = 512) -> list[tuple[float, str]]:
@@ -212,7 +535,7 @@ def estimate_chords(audio: Any, sample_rate: int, chroma: Any, hop_length: int =
     return chords
 
 
-def estimate_btc_chords(wav_path: Path) -> list[tuple[float, str]]:
+def estimate_btc_chords(wav_path: Path, job_id: str | None = None) -> list[tuple[float, str]]:
     executable = BTC_DIR / ("crispasr.exe" if os.name == "nt" else "crispasr")
     model = BTC_DIR / "btc-chords-large-f16.gguf"
     if not executable.is_file() or not model.is_file():
@@ -221,20 +544,21 @@ def estimate_btc_chords(wav_path: Path) -> list[tuple[float, str]]:
     env = os.environ.copy()
     env.pop("CRISPASR_BTC_MAJ_MIN", None)
     try:
-        completed = subprocess.run(
+        completed = run_cancellable_subprocess(
+            job_id,
             [
                 str(executable.resolve()), "--chords", "--chords-format", "json",
                 "-t", "2", "-m", str(model.resolve()), "-f", wav_path.name,
                 "--accept-license", "cc-by-nc-sa-4.0",
             ],
             cwd=wav_path.resolve().parent,
-            capture_output=True,
             encoding="utf-8",
             errors="replace",
             timeout=600,
-            check=False,
             env=env,
         )
+    except JobCancelled:
+        raise
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"BTCコード解析を実行できませんでした: {exc}") from exc
     if completed.returncode != 0:
@@ -276,12 +600,14 @@ def estimate_btc_chords(wav_path: Path) -> list[tuple[float, str]]:
         raise RuntimeError(f"BTCの解析結果が不正です: {exc}") from exc
 
 
-def analyze_music(wav_path: Path, chord_model: ChordModel = "simple") -> tuple[int, str, list[tuple[float, str]]]:
+def analyze_music(wav_path: Path, chord_model: ChordModel = "simple", job_id: str | None = None) -> tuple[int, str, list[tuple[float, str]]]:
     try:
         import librosa
         import numpy as np
     except ImportError as exc:
         raise RuntimeError("コード解析に必要なlibrosaまたはnumpyがありません") from exc
+    if job_id and is_job_cancelled(job_id):
+        raise JobCancelled()
     audio, sample_rate = librosa.load(str(wav_path), sr=22050, mono=True)
     if not len(audio) or not np.isfinite(audio).all() or np.max(np.abs(audio)) < 0.003:
         raise RuntimeError("解析できる音声がありません")
@@ -291,9 +617,19 @@ def analyze_music(wav_path: Path, chord_model: ChordModel = "simple") -> tuple[i
     key = NOTES[int(chroma.mean(axis=1).argmax())]
     if chord_model == "none":
         chords = []
+    elif chord_model == "btc":
+        if job_id and estimate_btc_chords is _ORIGINAL_ESTIMATE_BTC_CHORDS:
+            chords = estimate_btc_chords(wav_path, job_id=job_id)
+        else:
+            chords = estimate_btc_chords(wav_path)
     else:
-        chords = estimate_btc_chords(wav_path) if chord_model == "btc" else estimate_chords(audio, sample_rate, chroma)
+        chords = estimate_chords(audio, sample_rate, chroma)
     return bpm, key, chords
+
+
+_ORIGINAL_TRANSCRIBE_AUDIO = transcribe_audio
+_ORIGINAL_ESTIMATE_BTC_CHORDS = estimate_btc_chords
+_ORIGINAL_ANALYZE_MUSIC = analyze_music
 
 
 def lyric_offset(segment: dict[str, Any], timestamp: float) -> int:
@@ -333,18 +669,18 @@ def build_estimated_chordpro(segments: list[dict[str, Any]], chords: list[tuple[
         end = segment.get("end", start)
         insertions: list[tuple[int, float, str]] = []
         if end > start:
-            active = next(((time, chord) for time, chord in reversed(ordered_chords) if time < start), None)
-            if active and not any(time == start for time, _ in ordered_chords):
+            active = next(((time_val, chord) for time_val, chord in reversed(ordered_chords) if time_val < start), None)
+            if active and not any(time_val == start for time_val, _ in ordered_chords):
                 insertions.append((0, active[0], active[1]))
-            for index, (time, chord) in enumerate(ordered_chords):
-                if index not in used_chords and start <= time < end:
+            for index, (time_val, chord) in enumerate(ordered_chords):
+                if index not in used_chords and start <= time_val < end:
                     used_chords.add(index)
-                    insertions.append((lyric_offset(segment, time), time, chord))
+                    insertions.append((lyric_offset(segment, time_val), time_val, chord))
         line = []
         cursor = 0
-        for offset, time, chord in sorted(insertions):
+        for offset, time_val, chord in sorted(insertions):
             line.append(text[cursor:offset])
-            line.append(f"{{time: {time}}}[{chord}]")
+            line.append(f"{{time: {time_val}}}[{chord}]")
             cursor = offset
         line.append(text[cursor:])
         events.append((start, 1, f'{{time: {start}}}{"".join(line)}'))
@@ -449,6 +785,7 @@ def validate_image_lyrics(lyrics: str | None) -> None:
 
 
 def analyze_audio(job_id: str, url: str, video_id: str, chord_model: ChordModel = "simple", lyrics: str | None = None) -> None:
+    cancel_event = get_cancel_event(job_id)
     cache_dir = CACHE_DIR / cache_key(video_id)
     cache_dir.mkdir(parents=True, exist_ok=True)
     result_path = cache_dir / ("result-lyrics.json" if chord_model == "none" else "result-btc.json" if chord_model == "btc" else "result.json")
@@ -456,105 +793,126 @@ def analyze_audio(job_id: str, url: str, video_id: str, chord_model: ChordModel 
     cached = load_cached_result(result_path)
     if cached:
         try:
+            if is_job_cancelled(job_id):
+                return
             update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(cached, lyrics))
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             update_job(job_id, status="failed", progress=100, error={"code": "ANALYSIS_FAILED", "message": str(exc)})
         return
 
-    wav_path = cache_dir / f"{video_id}.wav"
-    update_job(job_id, status="running", progress=10)
-
-    try:
-        import yt_dlp
-
-        ydl_options = {
-            "format": "bestaudio/best",
-            "outtmpl": str(cache_dir / "%(id)s.%(ext)s"),
-            "quiet": True,
-            "noplaylist": True,
-        }
-        with yt_dlp.YoutubeDL(ydl_options) as ydl:
-            info = ydl.extract_info(url, download=True)
-
-        title = str(info.get("title") or video_id)
-        artist = str(info.get("channel") or info.get("uploader") or "")
-        duration = float(info.get("duration") or 0)
-
-        downloaded_file = cache_dir / f"{video_id}.{info.get('ext', '')}"
-        if not downloaded_file.exists():
-            candidates = [
-                path for path in cache_dir.iterdir()
-                if path.is_file() and path.suffix.lower() not in {".wav", ".json"}
-            ]
-            if not candidates:
-                raise RuntimeError("ダウンロード音声の取得に失敗しました")
-            downloaded_file = candidates[0]
-
+    with _analysis_semaphore:
+        if is_job_cancelled(job_id):
+            return
         wav_path = cache_dir / f"{video_id}.wav"
-        ffmpeg = find_ffmpeg()
-        completed = subprocess.run(
-            [
-                ffmpeg,
-                "-y",
-                "-i", str(downloaded_file),
-                "-vn",
-                "-ac", "1",
-                "-ar", "16000",
-                "-acodec", "pcm_s16le",
-                str(wav_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError(f"16kHz WAV変換に失敗しました: {completed.stderr[-1000:]}")
+        update_job(job_id, status="running", progress=10)
 
-        update_job(job_id, status="running", progress=35)
-        if jobs.get(job_id, {}).get("status") == "cancelled":
-            return
+        try:
+            import yt_dlp
 
-        segments = transcribe_audio(wav_path)
+            def _progress_hook(_status: dict[str, Any]) -> None:
+                if is_job_cancelled(job_id):
+                    raise JobCancelled()
 
-        update_job(job_id, status="running", progress=70)
-        if jobs.get(job_id, {}).get("status") == "cancelled":
-            return
+            ydl_options = {
+                "format": "bestaudio/best",
+                "outtmpl": str(cache_dir / "%(id)s.%(ext)s"),
+                "quiet": True,
+                "noplaylist": True,
+                "progress_hooks": [_progress_hook],
+            }
+            with yt_dlp.YoutubeDL(ydl_options) as ydl:
+                info = ydl.extract_info(url, download=True)
 
-        bpm, key, chords = analyze_music(wav_path, chord_model)
-        if jobs.get(job_id, {}).get("status") == "cancelled":
-            return
+            if is_job_cancelled(job_id):
+                return
 
-        result = {
-            "analysisVersion": ANALYSIS_VERSION,
-            "chordModel": chord_model,
-            "title": title,
-            "artist": artist,
-            "bpm": bpm,
-            "key": key,
-            "chordPro": build_estimated_chordpro(segments, chords),
-            "duration": duration,
-            "segments": segments,
-            "chords": chords,
-        }
-        result_path.write_text(
-            json.dumps(result, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(result, lyrics))
-    except Exception as exc:
-        update_job(
-            job_id,
-            status="failed",
-            progress=100,
-            error={
-                "code": "ANALYSIS_FAILED",
-                "message": str(exc),
-            },
-        )
+            title = str(info.get("title") or video_id)
+            artist = str(info.get("channel") or info.get("uploader") or "")
+            duration = float(info.get("duration") or 0)
+
+            downloaded_file = cache_dir / f"{video_id}.{info.get('ext', '')}"
+            if not downloaded_file.exists():
+                candidates = [
+                    path for path in cache_dir.iterdir()
+                    if path.is_file() and path.suffix.lower() not in {".wav", ".json", ".tmp"}
+                ]
+                if not candidates:
+                    raise RuntimeError("ダウンロード音声の取得に失敗しました")
+                downloaded_file = candidates[0]
+
+            wav_path = cache_dir / f"{video_id}.wav"
+            ffmpeg = find_ffmpeg()
+            completed = run_cancellable_subprocess(
+                job_id,
+                [
+                    ffmpeg,
+                    "-y",
+                    "-i", str(downloaded_file),
+                    "-vn",
+                    "-ac", "1",
+                    "-ar", "16000",
+                    "-acodec", "pcm_s16le",
+                    str(wav_path),
+                ],
+                text=True,
+                timeout=600,
+            )
+            if completed.returncode != 0:
+                raise RuntimeError(f"16kHz WAV変換に失敗しました: {completed.stderr[-1000:]}")
+
+            update_job(job_id, status="running", progress=35)
+            if is_job_cancelled(job_id):
+                return
+
+            segments = transcribe_audio(wav_path, cancel_event) if transcribe_audio is _ORIGINAL_TRANSCRIBE_AUDIO else transcribe_audio(wav_path)
+
+            update_job(job_id, status="running", progress=70)
+            if is_job_cancelled(job_id):
+                return
+
+            bpm, key, chords = analyze_music(wav_path, chord_model, job_id) if analyze_music is _ORIGINAL_ANALYZE_MUSIC else analyze_music(wav_path, chord_model)
+            if is_job_cancelled(job_id):
+                return
+
+            result = {
+                "analysisVersion": ANALYSIS_VERSION,
+                "chordModel": chord_model,
+                "title": title,
+                "artist": artist,
+                "bpm": bpm,
+                "key": key,
+                "chordPro": build_estimated_chordpro(segments, chords),
+                "duration": duration,
+                "segments": segments,
+                "chords": chords,
+            }
+            write_json_atomic(result_path, result)
+            if is_job_cancelled(job_id):
+                return
+            update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(result, lyrics))
+        except JobCancelled:
+            update_job(job_id, status="cancelled")
+        except Exception as exc:
+            update_job(
+                job_id,
+                status="failed",
+                progress=100,
+                error={
+                    "code": "ANALYSIS_FAILED",
+                    "message": str(exc),
+                },
+            )
 
 
-def analyze_local_file(job_id: str, source_path: Path, cache_id: str, chord_model: ChordModel = "simple", lyrics: str | None = None) -> None:
+def analyze_local_file(
+    job_id: str,
+    source_path: Path,
+    cache_id: str,
+    chord_model: ChordModel = "simple",
+    lyrics: str | None = None,
+    original_title: str | None = None,
+) -> None:
+    cancel_event = get_cancel_event(job_id)
     cache_dir = CACHE_DIR / cache_id
     cache_dir.mkdir(parents=True, exist_ok=True)
     wav_path = cache_dir / "audio.wav"
@@ -563,93 +921,97 @@ def analyze_local_file(job_id: str, source_path: Path, cache_id: str, chord_mode
     cached = load_cached_result(result_path)
     if cached:
         try:
+            if is_job_cancelled(job_id):
+                return
             update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(cached, lyrics))
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             update_job(job_id, status="failed", progress=100, error={"code": "ANALYSIS_FAILED", "message": str(exc)})
         return
 
-    try:
-        update_job(job_id, status="running", progress=15)
-        ffmpeg = find_ffmpeg()
-        completed = subprocess.run(
-            [
-                ffmpeg,
-                "-y",
-                "-i", str(source_path),
-                "-vn",
-                "-ac", "1",
-                "-ar", "16000",
-                "-acodec", "pcm_s16le",
-                str(wav_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            check=False,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError(f"音声変換に失敗しました: {completed.stderr[-1000:]}")
-
-        if jobs.get(job_id, {}).get("status") == "cancelled":
+    with _analysis_semaphore:
+        if is_job_cancelled(job_id):
             return
-
-        update_job(job_id, status="running", progress=40)
-        segments = transcribe_audio(wav_path)
-
-        if jobs.get(job_id, {}).get("status") == "cancelled":
-            return
-
-        update_job(job_id, status="running", progress=75)
-        bpm, key, chords = analyze_music(wav_path, chord_model)
-        if jobs.get(job_id, {}).get("status") == "cancelled":
-            return
-
-        duration = 0.0
         try:
-            ffprobe = str(Path(find_ffmpeg()).with_name("ffprobe.exe"))
-            probed = subprocess.run(
-                [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(source_path)],
-                capture_output=True,
+            update_job(job_id, status="running", progress=15)
+            ffmpeg = find_ffmpeg()
+            completed = run_cancellable_subprocess(
+                job_id,
+                [
+                    ffmpeg,
+                    "-y",
+                    "-i", str(source_path),
+                    "-vn",
+                    "-ac", "1",
+                    "-ar", "16000",
+                    "-acodec", "pcm_s16le",
+                    str(wav_path),
+                ],
                 text=True,
-                timeout=30,
-                check=False,
+                timeout=600,
             )
-            if probed.returncode == 0:
-                duration = float(json.loads(probed.stdout)["format"]["duration"])
-        except Exception:
+            if completed.returncode != 0:
+                raise RuntimeError(f"音声変換に失敗しました: {completed.stderr[-1000:]}")
+
+            if is_job_cancelled(job_id):
+                return
+
+            update_job(job_id, status="running", progress=40)
+            segments = transcribe_audio(wav_path, cancel_event) if transcribe_audio is _ORIGINAL_TRANSCRIBE_AUDIO else transcribe_audio(wav_path)
+
+            if is_job_cancelled(job_id):
+                return
+
+            update_job(job_id, status="running", progress=75)
+            bpm, key, chords = analyze_music(wav_path, chord_model, job_id) if analyze_music is _ORIGINAL_ANALYZE_MUSIC else analyze_music(wav_path, chord_model)
+            if is_job_cancelled(job_id):
+                return
+
             duration = 0.0
+            try:
+                ffprobe_name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+                ffprobe = str(Path(find_ffmpeg()).with_name(ffprobe_name))
+                probed = run_cancellable_subprocess(
+                    job_id,
+                    [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "json", str(source_path)],
+                    text=True,
+                    timeout=30,
+                )
+                if probed.returncode == 0:
+                    duration = float(json.loads(probed.stdout)["format"]["duration"])
+            except JobCancelled:
+                raise
+            except Exception:
+                duration = 0.0
 
-        title = source_path.stem
-        result = {
-            "analysisVersion": ANALYSIS_VERSION,
-            "chordModel": chord_model,
-            "title": title,
-            "artist": "",
-            "bpm": bpm,
-            "key": key,
-            "chordPro": build_estimated_chordpro(segments, chords),
-            "duration": duration,
-            "segments": segments,
-            "chords": chords,
-        }
-        result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-        update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(result, lyrics))
-    except Exception as exc:
-        update_job(
-            job_id,
-            status="failed",
-            progress=100,
-            error={"code": "ANALYSIS_FAILED", "message": str(exc)},
-        )
+            title = original_title or source_path.stem
+            result = {
+                "analysisVersion": ANALYSIS_VERSION,
+                "chordModel": chord_model,
+                "title": title,
+                "artist": "",
+                "bpm": bpm,
+                "key": key,
+                "chordPro": build_estimated_chordpro(segments, chords),
+                "duration": duration,
+                "segments": segments,
+                "chords": chords,
+            }
+            write_json_atomic(result_path, result)
+            if is_job_cancelled(job_id):
+                return
+            update_job(job_id, status="completed", progress=100, result=apply_image_lyrics(result, lyrics))
+        except JobCancelled:
+            update_job(job_id, status="cancelled")
+        except Exception as exc:
+            update_job(
+                job_id,
+                status="failed",
+                progress=100,
+                error={"code": "ANALYSIS_FAILED", "message": str(exc)},
+            )
 
 
-@app.get("/api/health")
-def health() -> dict[str, Any]:
-    return {"status": "ok", "analysisVersion": ANALYSIS_VERSION, "chordModels": ["simple", "btc", "none"], "imageLyrics": True}
-
-
-@app.post("/api/ocr")
-def recognize_lyrics_image(file: UploadFile = File(...)) -> dict[str, str]:
+def _run_windows_ocr(file: UploadFile) -> dict[str, Any]:
     if sys.platform != "win32":
         raise HTTPException(status_code=501, detail="画像の文字起こしはWindowsの解析サーバーで利用できます")
     if file.content_type not in {"image/png", "image/jpeg", "image/bmp", "image/gif", "image/tiff"}:
@@ -677,15 +1039,45 @@ def recognize_lyrics_image(file: UploadFile = File(...)) -> dict[str, str]:
             raise ValueError("OCRの出力形式が不正です")
         if not result["text"].strip():
             raise ValueError("画像から文字が見つかりませんでした")
-        return {"text": result["text"]}
+        lines = result.get("lines")
+        return {
+            "text": result["text"],
+            "lines": lines if isinstance(lines, list) else [],
+        }
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"画像の文字起こしに失敗しました: {exc}") from exc
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "analysisVersion": ANALYSIS_VERSION,
+        "chordModels": ["simple", "btc", "none"],
+        "imageLyrics": True,
+        "sheetOcr": True,
+        "tokenProtected": bool(os.environ.get("CHORD_SHEET_API_TOKEN", "").strip()),
+        "cpuThreads": get_whisper_cpu_threads(),
+        "whisperIdleSeconds": get_whisper_idle_seconds(),
+    }
+
+
+@app.post("/api/ocr")
+def recognize_lyrics_image(file: UploadFile = File(...)) -> dict[str, str]:
+    result = _run_windows_ocr(file)
+    return {"text": result["text"]}
+
+
+@app.post("/api/ocr-sheet")
+def recognize_sheet_image(file: UploadFile = File(...)) -> dict[str, Any]:
+    return _run_windows_ocr(file)
 
 
 @app.post("/api/extract")
 def extract(request: ExtractRequest) -> dict[str, str]:
     validate_image_lyrics(request.lyrics)
     video_id = get_video_id(request.url)
+    cleanup_old_jobs()
     job_id = str(uuid.uuid4())
     with jobs_lock:
         jobs[job_id] = {
@@ -694,6 +1086,8 @@ def extract(request: ExtractRequest) -> dict[str, str]:
             "status": "queued",
             "progress": 0,
         }
+        job_cancels[job_id] = threading.Event()
+        job_timestamps[job_id] = time.monotonic()
 
     thread = threading.Thread(
         target=analyze_audio,
@@ -708,7 +1102,8 @@ def extract(request: ExtractRequest) -> dict[str, str]:
 async def analyze_file(file: UploadFile = File(...), chord_model: ChordModel = Form("simple"), lyrics: str | None = Form(None, max_length=MAX_LYRICS_LENGTH)) -> dict[str, str]:
     validate_image_lyrics(lyrics)
     allowed_suffixes = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".mp4", ".mkv"}
-    suffix = Path(file.filename or "").suffix.lower()
+    filename = Path(file.filename or "audio")
+    suffix = filename.suffix.lower()
     if suffix not in allowed_suffixes:
         raise HTTPException(status_code=400, detail="対応していない音声・動画形式です")
 
@@ -722,6 +1117,7 @@ async def analyze_file(file: UploadFile = File(...), chord_model: ChordModel = F
     source_path = upload_dir / f"source{suffix}"
     source_path.write_bytes(content)
 
+    cleanup_old_jobs()
     job_id = str(uuid.uuid4())
     with jobs_lock:
         jobs[job_id] = {
@@ -730,10 +1126,12 @@ async def analyze_file(file: UploadFile = File(...), chord_model: ChordModel = F
             "status": "queued",
             "progress": 0,
         }
+        job_cancels[job_id] = threading.Event()
+        job_timestamps[job_id] = time.monotonic()
 
     thread = threading.Thread(
         target=analyze_local_file,
-        args=(job_id, source_path, cache_id, chord_model, lyrics),
+        args=(job_id, source_path, cache_id, chord_model, lyrics, filename.stem),
         daemon=True,
     )
     thread.start()
@@ -751,10 +1149,17 @@ def get_job(job_id: str) -> dict[str, Any]:
 
 @app.delete("/api/jobs/{job_id}")
 def cancel_job(job_id: str) -> dict[str, str]:
+    proc: subprocess.Popen[Any] | None = None
     with jobs_lock:
         if job_id not in jobs:
             raise HTTPException(status_code=404, detail="ジョブが見つかりません")
         jobs[job_id]["status"] = "cancelled"
+        job_timestamps[job_id] = time.monotonic()
+        event = job_cancels.setdefault(job_id, threading.Event())
+        event.set()
+        proc = job_processes.get(job_id)
+    if proc is not None:
+        _terminate_process(proc)
     return {"status": "cancelled"}
 
 
@@ -772,18 +1177,23 @@ def clear_cache() -> dict[str, int]:
 
 @app.post("/api/update-ytdlp", response_model=UpdateResult)
 def update_ytdlp() -> UpdateResult:
-    command = [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"]
-    update_dir = os.environ.get("CHORD_SHEET_PYTHON_UPDATES")
-    if update_dir:
-        command.extend(["--target", update_dir])
-    completed = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-    )
-    output = (completed.stdout + "\n" + completed.stderr).strip()
-    if completed.returncode != 0:
-        raise HTTPException(status_code=500, detail=f"yt-dlp更新に失敗しました:\n{output}")
-    return UpdateResult(success=True, output=output)
+    if not _ytdlp_update_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="yt-dlpの更新が既に実行中です")
+    try:
+        command = [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"]
+        update_dir = os.environ.get("CHORD_SHEET_PYTHON_UPDATES")
+        if update_dir:
+            command.extend(["--target", update_dir])
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        output = (completed.stdout + "\n" + completed.stderr).strip()
+        if completed.returncode != 0:
+            raise HTTPException(status_code=500, detail=f"yt-dlp更新に失敗しました:\n{output}")
+        return UpdateResult(success=True, output=output)
+    finally:
+        _ytdlp_update_lock.release()

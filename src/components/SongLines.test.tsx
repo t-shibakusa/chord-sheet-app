@@ -34,4 +34,18 @@ describe('SongLines', () => {
     expect(markup).toContain('class="whitespace-pre">  </span>')
     expect(markup).toContain('<button type="button" class="viewer-chord text-sm font-bold">F</button>')
   })
+
+  it('renders ruby tags, repeat markers, barlines, syncopation, and N.C.', () => {
+    const markup = renderToStaticMarkup(
+      <SongLines
+        lines={parseChordPro('|:[C]{ruby: 空|そら} >[G]へ:|\n[C] | [N.C.] |')}
+        displayedChord={(chord) => chord}
+      />,
+    )
+    expect(markup).toContain('<ruby>空<rt>そら</rt></ruby>')
+    expect(markup).toContain('repeat-marker')
+    expect(markup).toContain('syncopation-mark')
+    expect(markup).toContain('nc-chord')
+    expect(markup).toContain(' | ')
+  })
 })

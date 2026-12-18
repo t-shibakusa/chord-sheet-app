@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { AnalysisJob } from '../types/api'
-import { clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, startAnalysis, startLocalAnalysis } from './analysisApi'
+import { cancelAnalysisJob, clearAnalysisCache, getAnalysisJob, recognizeLyricsImage, recognizeSheetImage, startAnalysis, startLocalAnalysis, updateYtdlp } from './analysisApi'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: vi.fn(() => false) }))
 
@@ -110,6 +110,51 @@ describe('analysis API requests', () => {
   it('surfaces image recognition errors', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ detail: '画像を読み取れません' }, { status: 400 })))
     await expect(recognizeLyricsImage(new File(['image'], 'image.png', { type: 'image/png' }))).rejects.toThrow('画像を読み取れません')
+  })
+
+  it('sends the bundled server token header when provided', async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValue({ url: 'http://127.0.0.1:53217', token: 'secret-token' })
+    vi.stubGlobal('navigator', { userAgent: 'Windows' })
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ removed: 1 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await clearAnalysisCache()
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:53217/api/cache')
+    expect((init.headers as Headers).get('X-Chord-Sheet-Token')).toBe('secret-token')
+  })
+
+  it('recognizes sheet images with coordinates and falls back to /api/ocr on 404', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ text: 'C G\n歌詞', lines: [{ text: 'C G', words: [] }] }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ text: '歌詞のみ' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const withLines = await recognizeSheetImage(new File(['img'], 'sheet.png', { type: 'image/png' }))
+    expect(withLines.lines).toHaveLength(1)
+
+    const fallback = await recognizeSheetImage(new File(['img'], 'lyrics.png', { type: 'image/png' }))
+    expect(fallback).toEqual({ text: '歌詞のみ', lines: [] })
+  })
+
+  it('cancels jobs, updates yt-dlp, and surfaces server error details', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ output: 'yt-dlp updated' }))
+      .mockResolvedValueOnce(Response.json({ detail: 'update conflict' }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ detail: 'cache err' }, { status: 500 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await cancelAnalysisJob('job-1')
+    expect(fetchMock.mock.calls[0][1]).toEqual({ method: 'DELETE' })
+    await expect(cancelAnalysisJob('missing')).rejects.toThrow('(404)')
+
+    expect(await updateYtdlp()).toBe('yt-dlp updated')
+    await expect(updateYtdlp()).rejects.toThrow('update conflict')
+    await expect(clearAnalysisCache()).rejects.toThrow('cache err')
   })
 })
 

@@ -88,4 +88,39 @@ describe('parseChordPro', () => {
     expect(line.repeatMarker).toBe('both')
     expect(line.tokens.some((token) => token.syncopation)).toBe(true)
   })
+  it('preserves trailing barlines while stripping repeat end markers', () => {
+    const barLine = parseChordPro('[C] | [G] |')[0]
+    expect(barLine.repeatMarker).toBeUndefined()
+    expect(barLine.tokens[1].lyric).toBe(' |')
+
+    const repeatLine = parseChordPro('[C] | [G] :|')[0]
+    expect(repeatLine.repeatMarker).toBe('end')
+    expect(repeatLine.tokens[1].lyric).toBe('')
+  })
+  it('parses multiple and mid-line ruby directives with or without chords', () => {
+    const line = parseChordPro('[C]あの{ruby: 空|そら}の{ruby: 向|む}こうへ')[0]
+    expect(line.tokens[0].lyric).toBe('あの空の向こうへ')
+    expect(line.tokens[0].lyricSegments).toEqual([
+      { text: 'あの' },
+      { text: '空', ruby: 'そら' },
+      { text: 'の' },
+      { text: '向', ruby: 'む' },
+      { text: 'こうへ' },
+    ])
+
+    const plainRuby = parseChordPro('{ruby: 明日|あした}へ')[0]
+    expect(plainRuby.tokens[0].lyric).toBe('明日へ')
+    expect(plainRuby.tokens[0].lyricSegments).toEqual([
+      { text: '明日', ruby: 'あした' },
+      { text: 'へ' },
+    ])
+  })
+  it('recognizes standalone [N.C.] as a chord and hides unknown metadata directives', () => {
+    const ncLine = parseChordPro('[N.C.]')[0]
+    expect(ncLine.type).toBe('lyric-chord')
+    expect(ncLine.tokens[0].chord).toBe('N.C.')
+
+    const unknown = parseChordPro('{custom_meta: value}')[0]
+    expect(unknown.type).toBe('empty')
+  })
 })

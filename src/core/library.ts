@@ -79,3 +79,7 @@ export function removeFolder(entries: LibraryEntry[], folderId: string): Library
   const reordered = new Map(siblings.map((entry, order) => [entry.id, { ...entry, order }]))
   return entries.filter((entry) => entry.id !== folderId).map((entry) => reordered.get(entry.id) ?? entry)
 }
+
+export function pruneLibraryEntries(entries: LibraryEntry[], validSongIds: ReadonlySet<string>): LibraryEntry[] {
+  return entries.filter((entry) => entry.kind === 'folder' || validSongIds.has(entry.songId))
+}

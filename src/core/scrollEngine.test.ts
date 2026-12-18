@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { accumulateScrollPixels, calculateScrollPixels } from './scrollEngine'
+import {
+  accumulateScrollPixels,
+  calculateScrollPixels,
+  computeTimedScrollTop,
+  estimateTimeFromScrollTop,
+  extractTimedAnchors,
+  findActiveTimedLine,
+} from './scrollEngine'
+import { parseChordPro } from './parser'
 
 describe('calculateScrollPixels', () => {
   it('moves 0.9 pixels per capped 100ms frame at 120 BPM and 1x', () => {
@@ -24,5 +32,52 @@ describe('calculateScrollPixels', () => {
     }
     expect(moved).toBe(2)
     expect(remainder).toBeCloseTo(0.25)
+  })
+})
+
+describe('timed scroll synchronization', () => {
+  const lines = parseChordPro([
+    '{comment: Intro}',
+    '{time: 10}[C]一行目',
+    '{time: 20}[G]二行目',
+    '{time: 30}[Am]三行目',
+  ].join('\n'))
+  const anchors = extractTimedAnchors(lines)
+  const tops = new Map<number, number>([
+    [1, 100],
+    [2, 200],
+    [3, 300],
+  ])
+
+  it('extracts monotonic timed anchors and finds the active line', () => {
+    expect(anchors).toEqual([
+      { lineIndex: 1, timestamp: 10 },
+      { lineIndex: 2, timestamp: 20 },
+      { lineIndex: 3, timestamp: 30 },
+    ])
+    expect(findActiveTimedLine(anchors, 5)).toBeUndefined()
+    expect(findActiveTimedLine(anchors, 10)).toBe(1)
+    expect(findActiveTimedLine(anchors, 24.9)).toBe(2)
+    expect(findActiveTimedLine(anchors, 35)).toBe(3)
+  })
+
+  it('interpolates scroll position smoothly between timed lines', () => {
+    const getTop = (index: number) => tops.get(index)
+    // Viewport height 100 => offset 28
+    expect(computeTimedScrollTop(anchors, getTop, 10, 100)).toBeCloseTo(72)
+    expect(computeTimedScrollTop(anchors, getTop, 15, 100)).toBeCloseTo(122)
+    expect(computeTimedScrollTop(anchors, getTop, 25, 100)).toBeCloseTo(222)
+  })
+
+  it('estimates timestamp back from current scroll position and handles boundary regions', () => {
+    const getTop = (index: number) => tops.get(index)
+    expect(estimateTimeFromScrollTop(anchors, getTop, 122, 100)).toBeCloseTo(15)
+    expect(estimateTimeFromScrollTop(anchors, getTop, 0, 100)).toBeCloseTo(2.8)
+    expect(estimateTimeFromScrollTop(anchors, getTop, 500, 100)).toBe(30)
+    expect(estimateTimeFromScrollTop([], getTop, 50, 100)).toBe(0)
+
+    expect(computeTimedScrollTop(anchors, getTop, 5, 100)).toBeCloseTo(22)
+    expect(computeTimedScrollTop(anchors, getTop, 40, 100)).toBeCloseTo(272)
+    expect(computeTimedScrollTop([], getTop, 10, 100)).toBeUndefined()
   })
 })

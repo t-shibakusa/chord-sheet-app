@@ -3,13 +3,25 @@
 @tailwind utilities;
 
 :root {
-  font-family: "Comic Sans MS", "Comic Sans", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+  font-family: "Yu Gothic UI", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
   color: #53473f;
   background: #f5eee4;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+.app-shell[data-font="sans"] {
+  font-family: "Yu Gothic UI", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
+}
+
+.app-shell[data-font="mono"] {
+  font-family: "BIZ UDGothic", Consolas, "Cascadia Mono", "Yu Gothic", monospace;
+}
+
+.app-shell[data-font="hand"] {
+  font-family: "Comic Sans MS", "Comic Sans", "Yu Gothic", "Hiragino Kaku Gothic ProN", Meiryo, sans-serif;
 }
 
 * {
@@ -457,6 +469,107 @@ button:disabled {
 .timed-line:hover {
   border-radius: 5px;
   background: #fbefe4;
+}
+
+.is-active-line {
+  border-radius: 5px;
+  background: #f5dec9;
+}
+
+.repeat-marker {
+  color: #8e402e;
+}
+
+.syncopation-mark {
+  color: #b9563c;
+}
+
+.nc-chord {
+  color: #796a60;
+}
+
+.unsaved-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f6e1d1;
+  color: #8e402e;
+  font-weight: 700;
+}
+
+.speed-control-btn {
+  border: 1px solid #e0cbb4;
+  border-radius: 5px;
+  background: #fffaf3;
+  color: #604d40;
+}
+
+.speed-control-btn:hover {
+  background: #ead2bb;
+}
+
+.key-guide-pill {
+  padding: 2px 10px;
+  border: 1px solid #e2cdb6;
+  border-radius: 999px;
+  background: #f8eee2;
+  color: #6a4c3b;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mode-segmented {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid #d7c4b0;
+  border-radius: 7px;
+  background: #f3e6d6;
+}
+
+.mode-segment-btn {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-weight: 700;
+  color: #604d40;
+  transition: background-color .15s ease, color .15s ease;
+}
+
+.mode-segment-btn:hover {
+  background: #e7d4be;
+}
+
+.mode-segment-btn[aria-pressed="true"] {
+  background: #47756b;
+  color: #fff;
+}
+
+.focus-toolbar {
+  border-bottom: 1px solid #e2d1be;
+  background: #fcf8f2;
+}
+
+.countin-banner {
+  border: 1px solid #d98268;
+  border-radius: 8px;
+  background: #fff1e8;
+  color: #8e3622;
+}
+
+.manual-pause-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #efe0cb;
+  color: #6d4f3c;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.song-viewer-scaled .whitespace-pre-wrap {
+  font-size: inherit;
+}
+
+.song-viewer-scaled .viewer-chord,
+.song-viewer-scaled .nc-chord {
+  font-size: 0.88em;
 }
 
 .time-badge {

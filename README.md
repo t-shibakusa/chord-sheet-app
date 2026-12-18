@@ -1,249 +1,162 @@
 # 弾き語り譜面アプリ
 
-ChordPro形式の譜面編集・表示・トランスポーズ・運指図・ローカル保存を段階的に実装するデスクトップ／モバイル対応アプリです。
+ChordPro形式の譜面編集・表示・トランスポーズ・運指図・自動スクロール・音声／画像解析・ローカル保存に対応するデスクトップ（Tauri v2）／Web／モバイル（Capacitor Android）アプリです。
 
-## 現在のフェーズ
+## 現在の開発状況
 
-**Phase 3: Python解析パイプライン（作業中）**
+**Phase 3: Python解析パイプライン・運用安定化フェーズ**
 
-Phase 1の主要機能は実装済みです。Phase 2では、BPM連動スクロール、手動スクロール停止、Wake Lockを実装中です。
+- Phase 1（ChordPro編集・表示・移調・カポ・運指図・ローカル保存・バックアップ・削除／ゴミ箱復元・印刷）は主要機能実装済み。
+- Phase 2（`{time:}` 連動スクロール・BPMスクロール・手動スクロール一時停止・Wake Lock 自動再取得・YouTube／音源再生連動）実装済み。
+- Phase 3（FastAPI 解析サーバー・YouTube／ローカル音声解析・単独の画像コード／歌詞OCR解析・APIトークン認証・キャンセル時プロセス即停止）実装済み。実機受入テスト・Androidメモリ対策が今後の検証項目です。
 
-Phase 1の主要機能は実装済みですが、受入テストと追加検証が残っています。
+## 主な実装済み機能
 
-Android SDKを設定し、Android debug APKのビルドとエミュレーターでの起動・画面表示を確認しました。エミュレーターでメモリ不足による終了とWebViewのクラッシュが記録されており、引き続き確認が必要です。
-
-## 実装済み
-
-- React 18 + TypeScript + Vite環境
-- Tailwind CSSの導入
-- Tauri v2のネイティブ構成
-- Dexie.jsによるIndexedDB楽曲ストレージ
-- Zustandによる楽曲一覧・選択状態
-- ChordProパーサー
-- コード・歌詞・コメント・タイムタグ・反復記号・シンコペーションの基本解析
-- 単独行の`[F]`などはコードとして表示します。`[A]`のようなコード名と重なる見出しは`{comment: A}`と入力します。
-- 12半音トランスポーズ
-- カポ設定
-- エディタ／ビューア切替
-- 曲名・アーティスト・BPMの編集
-- コードパレットからのカーソル位置挿入
-- SVGuitarによる運指図表示
-- 内蔵コード運指辞書と運指バリエーション切替
-- 楽曲の新規作成・保存・選択・論理削除
-- Vitestによるパーサー、移調、運指辞書テスト
-- フロントエンド本番ビルド
-- Tauriデバッグexeのビルド成功
-- Capacitor Android debug APKのビルド成功
-- `.cho/.txt`ファイルのインポートとエクスポート
-- クリップボードへの譜面コピー
-- キーボードショートカットの基盤
-- 再生状態とスクロール倍率のZustandストア
-- YouTube URL解析と埋め込みプレイヤー
-- `{time: 秒数}`のある歌詞行をクリックして、右ペインのYouTube動画・選択中の音源をその時刻へ移動
-- 編集・分割・表示モード切替
-- FastAPI解析ジョブAPI
-- yt-dlp更新API
-- faster-whisper／librosa解析パイプライン
-- ローカル音声・動画ファイル解析
-- PyAV互換版固定: av 14.1.0
-- キャッシュ再利用の実機検証
-- PC向け3ペインと右ペイン表示切替、編集・表示の切替ボタン（分割機能は保持）
-- コードパレットの種類別折りたたみと、m7、m7-5、sus4、7sus4、add9、6、m6の12ルート
-- JSONによる譜面データ全体のバックアップと復元
-
-### 音声・YouTube解析
-
-解析結果は新しい譜面として保存し、自動的に開きます。開く前に、編集中の未保存の内容を自動保存します。保存に失敗した場合は切り替えず、エラーを表示します。歌詞には端末に保存済みのsmall音声認識モデルを使います。コード自動解析は精度上の理由で一時停止し、新しい解析結果にはコードを付けません。従来の譜面やコード解析用の実装・キャッシュは残します。BPM・キーは引き続き推定します。歌声を音声として検出し損ねるのを避けるため、歌詞解析では音声区間の自動除外を使用しません。無音や伴奏部分で誤った歌詞が出る場合もあります。歌詞のみの結果は従来の解析結果とは別にキャッシュします。
-
-Windowsアプリでは音源解析時のファイルの場所をこのPCに記憶し、譜面を開くと自動で読み込みます。音源が移動・削除された場合は通知し、右ペインの「音源を再設定」から選び直せます。既存の譜面にも「この譜面の音源を設定」から音源を関連付けられます。ファイルの場所は譜面の同期・バックアップには含まれず、ブラウザーやモバイル版では記憶されません。表示モードで時刻付きの歌詞行を押すと、右ペインの選択中の音源とYouTube動画をその時刻へ移動し、停止中なら再生を開始します。右ペインを表示した状態で操作してください。歌詞の自動追従は行いません。
-
-自動スクロールはBPMと速度倍率に比例しますが、譜面の行数や曲の構成には自動で合わせません。上下キーで速度を調整できます。
-
-BTCには[CrispASR](https://github.com/CrispStrobe/CrispASR)と[BTC GGUFモデル](https://huggingface.co/cstr/btc-chords-GGUF)が必要です。モデルの重みは **CC BY-NC-SA 4.0（非商用、表示・継承条件あり）** です。利用前にリンク先のライセンスを確認してください。モデルや音源の自動アップロード・モデルの自動ダウンロードは行いません。Windowsでは確認済みのCrispASR CPU版の `crispasr.exe`、`openblas.dll`、ライセンス・第三者通知と、170クラスの `btc-chords-large-f16.gguf` を `backend\btc-runtime` に配置し、解析サーバーを再起動します。モデルのSHA-256は `29ded03eaaa7d71336105e5d2f3446739b40ee1f1142079d078b3e3020676191` です。配布物には同梱していません。
-
-BTCがコードなしと推定した箇所は `N.C.`、判別不能と推定した箇所は `?` と表示します。
-
-Windows同梱版にはsmallモデルが含まれます。開発用サーバーでモデルが未取得の場合は、必要性と通信量を確認のうえ、解析サーバーのPython環境で `python -c "from faster_whisper.utils import download_model; download_model('small')"` を実行して取得してください。
-
-連続した推定コードは、各コードの時刻を保ったまま最大4個ずつ横に表示します。以前の解析結果も表示モードでは横に並びます。編集欄でもまとめたい場合は「推定コードを横にまとめる」を押してから保存してください。
-表示モードでは時刻を歌詞行の左にだけ表示します。コードの時刻は譜面データに残りますが、表示しません。
-以前の解析で作成した譜面のコードや推定時刻は、そのまま表示・編集できます。
-
-YouTube・音源の解析前に、任意で歌詞画像を1枚指定できます。「画像を開く」、ドラッグ＆ドロップ、貼り付けに対応し、PNG・JPEG・BMP・GIF・TIFF（10MB以下）を読み取ります。Windowsの日本語OCRでこのPC上で文字起こしし、結果を確認・修正してから解析してください。譜面の書式と重なる `[` `]` `{` `}` は取り除く必要があります。「画像なしで解析」も選べます。画像は一時ファイルとして処理後に削除し、認識した歌詞は通常の音声解析キャッシュには保存しません。音声認識と照合した推定時刻を使用するため、対応しない行は時刻なしで残して警告します。歌詞やコードの位置は譜面で確認してください。
-
-### 譜面のバックアップ
-
-「ファイル」→「エクスポート」でIndexedDB内の全譜面をJSONに保存します。論理削除済みのデータも含まれます。未保存の編集内容は含まれないため、先に保存してください。ファイルには譜面やURLなどのデータが含まれるため、取り扱いに注意してください。
-
-「ファイル」→「インポート」でバックアップを選択し、「追加」または「置き換え」を選べます。追加では各譜面を新しいIDのコピーとして保存します。置き換えでは既存データをすべて削除して復元します。どちらも実行前に確認し、未保存の編集は失われます。単曲の`.cho`・`.txt`読み込みは「開く」、書き出しは「保存・出力」から行います。
-
-譜面一覧の「＋ フォルダ」でルートにフォルダを作成できます。各項目の「⋯」（PCでは右クリックも可）からフォルダ内への移動、順序変更、削除などを行えます。PCではドラッグ＆ドロップでも移動できます。フォルダの中央にドロップするとその中に入り、上下端にドロップすると並び順を変更できます。「ルートにドロップ」の部分へドロップするとルートに移せます。フォルダを削除すると、直下の譜面とフォルダは一つ上の階層へ移動します。新規譜面はルートに保存されます。バックアップにはフォルダと並び順も含まれ、従来のバックアップも復元できます。新しいバックアップは旧バージョンのアプリでは読み込めません。同期では譜面のみを送受信し、フォルダ構成と並び順は端末ごとに保存されます。
-
-右端のアイコンで右ペインを表示・非表示にできます。画面幅が1100 CSSピクセル以上では3ペイン、それ未満では右ペインが中央の下に並びます。譜面の上にある「表示」「編集」ボタンでモードを切り替えます。その右に「保存」があり、表示・分割モードでは左に「再生」が表示されます。分割モードのボタンは一時的に非表示ですが、機能は残っています。コードの種類は一度に1つずつ開きます。画面はクリーム色とコーラル色を基調としています。Comic Sansは端末にインストールされている場合に使用し、利用できない文字や端末では代替フォントになります。ウィンドウの最小化・最大化・閉じるボタンはWindowsアプリで表示されます。ブラウザ版ではブラウザのウィンドウ操作を使ってください。
-
-起動時は譜面一覧の並び順で最初の曲を開きます。フォルダ内にある場合は親フォルダを開きます。譜面の切り替え時は、未保存の編集がある場合だけ確認します。
-
-編集内容は入力が止まって10秒後に自動保存し、入力中も最大60秒ごとに保存します。新規譜面も編集後は一覧に追加されます。保存前にアプリを閉じると最後の変更が失われる場合があるため、終了前は「保存」を押してください。自動保存に失敗した場合は画面に通知します。
-
-「ファイル」→「変更履歴」から過去の譜面を復元できます。編集開始前と、編集が続く場合は約10分ごとの内容を各譜面につき最新30件まで残します。復元直前の内容も履歴に残します。履歴はこの端末だけに保存され、バックアップや同期には含まれません。
-
-「コメント」ボタンで、カーソルがある行の上にコメントを挿入できます。コードパレットで「ベース音」を選んでからコードを押すと、分数コードを入力できます。通常のコードに戻すには「なし」を選んでください。分数コードの運指図は、C/G、C/E、C/B、C/D、G/B、D/F#、D/A、F/A、Am/G、Em/G、B/D#と同音異名に対応しています。それ以外は「運指図なし」と表示します。
-
-「ファイル」→「印刷」で、現在の譜面と使用コードの運指図を印刷します。移調・カポを反映し、選択済みの運指を優先します。辞書にないコードは「運指図なし」と表示します。プリンターやPDF出力先は印刷画面で選択してください。
-
-デスクトップ版は終了時のウィンドウ位置・サイズ・最大化状態を保存し、次回起動時に復元します。保存先のモニターが接続されていない場合は、OSが位置を決めます。
-
-## 未完了のPhase 1タスク
-
-- [ ] 楽曲タイトル・アーティスト編集時の保存競合確認
-- [ ] 新規楽曲と既存楽曲の更新動作の実機テスト
-- [ ] 削除・復元・論理削除の完全テスト
-- [ ] コード運指辞書の網羅性強化
-- [ ] 運指図バリエーションの画面崩れ確認
-- [ ] ルビ、`[N.C.]`、未知ディレクティブの表示仕様の完成
-- [ ] 反復記号のレイアウト対応
-- [ ] 小画面でのエディタ／ビューア動作確認
-- [ ] キーボードショートカットの実機テスト
-- [ ] ダークモードの完全対応
-- [ ] インポート／エクスポートの実機テスト
-- [ ] Phase 1受入テストの記録
-
-## 次に着手するタスク
-
-優先順は次のとおりです。
-
-1. 新規作成・保存・更新・削除の実機確認
-2. コードパレットと運指図の選択・保存動作確認
-3. `.cho/.txt`のインポート・エクスポート
-4. キーボードショートカット
-5. Phase 1受入テスト完了
-6. Phase 2へ移行して自動スクロールを実装
+- **環境・基盤**: React 18 + TypeScript + Vite / Tailwind CSS / Zustand（編集中ドラフト・保存状態・ゴミ箱を一元管理）/ Dexie.js（IndexedDB）/ Tauri v2 / Capacitor Android
+- **ChordProパーサー・表示**:
+  - コード・歌詞・コメント・タイムタグ（`{time: 秒}`）・複数／行中ルビ（`{ruby: 漢字|ふりがな}`）・反復記号（`|:` / `:|`）・小節線（`|`）・シンコペーション（`>[C]`）・`[N.C.]`・未知メタディレクティブの安全な非表示処理
+  - 単独行の `[F]` や `[N.C.]` はコードとして表示。`[A]` のようなコード名と重なる見出しは `{comment: A}` と入力
+- **移調・カポ・運指図・コードパレット**:
+  - 12半音トランスポーズ、カポ（0〜7）、BPM（30〜300）
+  - 16種類のコードクオリティ（メジャー、`m`、`7`、`maj7`、`m7`、`m7-5`、`sus4`、`7sus4`、`add9`、`6`、`m6`、`sus2`、`dim`、`dim7`、`aug`、`mMaj7`）× 全12ルートをコードパレットおよび運指辞書（SVGuitar・ローコード／5弦・6弦ルート切替）で網羅
+  - 分数コード（オンコード）入力および主要39種の運指図（同音異名対応）
+- **自動保存・終了時保護・変更履歴・ゴミ箱**:
+  - 自動保存の ON / OFF 切替（設定バーで切替可能、未保存インジケーター表示）
+  - 自動保存 ON 時は入力停止10秒／最大60秒間隔で保存。印刷用DOMは印刷時のみ生成し、入力負荷を抑制
+  - 終了時保護：Tauriデスクトップ版は `onCloseRequested` で未保存ドラフトを保存してから終了（ウィンドウ位置・サイズも復元）。ブラウザ版は `beforeunload` で未保存警告を表示
+  - 変更履歴（各譜面最新30件、ローカル端末のみ保存）と復元
+  - 論理削除した譜面を「ゴミ箱」から復元、または履歴・フォルダ・音源紐付けを含めて完全削除
+- **ライブラリ管理・バックアップ・印刷**:
+  - フォルダ階層・並び替え（ドラッグ＆ドロップ／メニュー）・曲名／アーティスト検索
+  - `.cho` / `.txt` の単曲インポート・エクスポート、クリップボードコピー
+  - JSONによるDB全体のバックアップ（追加／置き換え復元）
+  - 印刷出力（キー・移調・カポ・BPMと使用コードの運指図を印刷時のみ展開）
+- **再生・自動スクロール・Wake Lock**:
+  - YouTube埋め込みプレイヤーおよびローカル音源再生（Windowsデスクトップ版は譜面ごとの音源パスを記憶）
+  - `{time:}` 付きの譜面では、ローカル音源・YouTubeの再生時刻または自動スクロールの仮想クロックに連動して現在行をハイライト＆スムーズ追従。`{time:}` のない譜面は BPM×速度倍率でスクロール
+  - スクロール速度倍率（`0.5x〜3.0x`）は設定バーの `−` / `＋` ボタンおよび上下キーで変更可能
+  - タブ復帰（`visibilitychange`）時の Wake Lock 自動再取得
+- **音声・YouTube解析 & 単独の画像コード／歌詞解析**:
+  - FastAPI解析サーバーによる YouTube（`yt-dlp`）およびローカル音声・動画解析（`faster-whisper` smallモデルによる歌詞＋`librosa`によるBPM・キー推定。コード自動推定は精度上の理由で画面既定を `none` とし、API側の `simple`/`btc` 実装・キャッシュは保持）
+  - **単独「画像からコード・歌詞解析」**（ヘッダー「画像から譜面作成」または「ファイル」→「画像から譜面作成…」）：Windows日本語OCR（行・単語座標付き）で画像からコード行＋歌詞行を自動判定して ChordPro 形式へ変換し、コードが無ければ歌詞のみで新規譜面を作成（ドラッグ＆ドロップ・貼り付け対応、PNG/JPEG/BMP/GIF/TIFF・10MB以下）
+  - 音声・YouTube解析前の歌詞画像指定＋音声時刻照合にも対応
+  - キャンセル時は `ffmpeg` / `crispasr` サブプロセス、`yt-dlp`、`faster-whisper` の処理ループを即停止。Whisperモデルはメモリにキャッシュ再利用し、完了ジョブはTTLで自動掃除
+- **ローカルWi-Fi同期**:
+  - 削除状態（論理削除トゥームストーン）を含めて送受信
+  - リビジョン・更新日時・別端末競合のルールを画面表示し、検出された競合を「ローカル版を採用 / リモート版を採用」で個別解決可能
+- **セキュリティ**:
+  - Windows同梱版ではTauri起動ごとにランダムなAPIトークンを生成して解析サーバーへ渡し、`X-Chord-Sheet-Token` ヘッダで検証（開発サーバーでも `CHORD_SHEET_API_TOKEN` で有効化可能）
+  - `src-tauri/tauri.conf.json` に YouTube埋め込み・ローカルAPI・asset再生に必要な範囲の CSP を設定
 
 ## プロジェクト構成
 
 ```text
 src/
   core/
-    parser.ts
-    parser.test.ts
-    transpose.ts
-    transpose.test.ts
-    chordDict.ts
-    chordDict.test.ts
+    analysisSong.ts / .test.ts    # 解析結果→譜面生成・未保存差分判定
+    autoSave.ts / .test.ts        # 自動保存ディレイ・履歴作成条件
+    chordDict.ts / .test.ts       # 16クオリティ×12ルート＋分数コード39種の運指辞書
+    deviceId.ts                   # 端末IDの生成・永続化
+    editor.ts / .test.ts          # コメント挿入ヘルパー
+    fileFormat.ts / .test.ts      # .cho/.txt 入出力
+    library.ts / .test.ts         # フォルダ階層・並び順管理
+    mediaPlayback.ts / .test.ts   # 音源シーク再生
+    ocrSheet.ts / .test.ts        # 画像OCR結果のコード／歌詞自動判定・ChordPro変換
+    parser.ts / .test.ts          # ChordProパーサー（ルビ・反復・小節線・N.C.対応）
+    scrollEngine.ts / .test.ts    # BPMスクロール＆{time:}連動スクロール計算
+    songBackup.ts / .test.ts      # JSONバックアップ検証・複製
+    syncMerge.ts / .test.ts       # 削除伝播・競合検出付き同期マージ
+    transpose.ts / .test.ts       # 12半音移調
+    youtube.ts / .test.ts         # YouTube URL解析
   components/
-    Diagram/ChordDiagram.tsx
-  db/songDb.ts
-  store/useSongStore.ts
-  types/song.ts
+    Diagram/ChordDiagram.tsx      # SVGuitar運指図
+    Sync/SyncModal.tsx            # ローカルWi-Fi同期・競合解決モーダル
+    YoutubePlayer/YoutubePlayer.tsx
+    BackupRestoreModal.tsx        # DB復元モーダル
+    HistoryModal.tsx              # 変更履歴モーダル
+    ImageSheetModal.tsx           # 単独の画像コード／歌詞解析モーダル
+    LibrarySidebar.tsx            # フォルダ・検索・ゴミ箱付きサイドバー
+    LyricsImageModal.tsx          # 音声解析用 歌詞画像指定モーダル
+    PrintSheet.tsx                # 印刷時のみ描画する譜面＆運指図ビュー
+    SongLines.tsx / .test.tsx     # 譜面ビューア・印刷行レンダラー
+    TrashModal.tsx                # ゴミ箱（復元・完全削除）モーダル
+    WindowControls.tsx            # Tauriカスタムウィンドウボタン
+  db/songDb.ts                    # Dexie IndexedDB（songs / library / history / songAudio）
+  hooks/
+    useAutoScroll.ts              # {time:}連動・BPM自動スクロール・Wake Lock再取得
+    useCloseSave.ts               # Tauri終了時保存＆ブラウザbeforeunload保護
+    useKeyboardShortcuts.ts       # ショートカットキー
+  services/
+    analysisApi.ts / .test.ts     # 解析APIクライアント（トークン認証・OCR対応）
+    localAudio.ts / .test.ts      # ローカル音源読み込み
+    syncApi.ts                    # 同期HTTPクライアント（URL検証・タイムアウト付き）
+  store/
+    usePlayerStore.ts / .test.ts  # 再生状態・スクロール倍率ストア
+    useSongStore.ts / .test.ts    # 譜面一覧・編集中ドラフト・ゴミ箱・保存キュー一元管理
+  types/
+    api.ts, song.ts
   App.tsx
 src-tauri/
   tauri.conf.json
-  src/
+  capabilities/default.json
+  src/lib.rs
 backend/
-  # Phase 3で作成
+  main.py                         # FastAPI解析サーバー（キャンセル停止・モデル再利用・OCR・トークン認証）
+  server.py                       # Windows同梱版エントリポイント
+  ocr.ps1                         # Windows日本語OCR（行・単語座標付きJSON出力）
+  prepare-bundle.ps1              # Windows配布バンドル作成スクリプト
+  test_analysis.py                # Python単体テスト
+android/                          # Capacitor Androidプロジェクト
 ```
 
-## 再開手順
-
-VS Codeでこのフォルダーを開きます。
+## 開発・テスト手順
 
 ```powershell
-cd "C:\Dev\chord-sheet-app"
-$env:PATH="C:\Tools\node-v22.21.1;$env:PATH"
-npm.cmd test
-npm.cmd run build
-npm.cmd run dev -- --host 127.0.0.1
+cd "c:\devs\chord-sheet-app"
+npm run lint
+npm test
+npm run build
+npm run dev -- --host 127.0.0.1
 ```
 
-解析サーバーの依存関係をインストール済みの場合、BPM解析の回帰テストは `python -m unittest backend.test_analysis -v` で実行できます。
-
-Android APKをビルドする場合は、Java 21とAndroid SDKを設定してから実行します。
+Python解析サーバーの単体テストおよび起動:
 
 ```powershell
-$env:JAVA_HOME="<Java 21のインストール先>"
-$env:PATH="$env:JAVA_HOME\bin;C:\Tools\node-v22.21.1;$env:PATH"
-$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
-npx.cmd cap sync android
-.\android\gradlew.bat -p .\android assembleDebug
+python -m unittest backend.test_analysis -v
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-debug APK:
+開発サーバーでもローカルAPI認証を有効にする場合は、任意のトークンを環境変数に設定します:
 
-```text
-android\app\build\outputs\apk\debug\app-debug.apk
+```powershell
+$env:CHORD_SHEET_API_TOKEN="<任意のランダム文字列>"
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-このAPKはデバッグ署名付きのテスト用です。正式配布にはリリース署名と実機検証が必要です。
-
-Windows用インストーラー（NSIS）には、解析サーバー、FFmpeg、small音声認識モデルを同梱します。Node.js、Rust、C++ Build Tools、Python 3.12、FFmpegと取得済みのsmallモデルを用意し、まず解析サーバーの同梱ファイルを準備します。
+Tauriデバッグビルド／Windowsインストーラー（NSIS）ビルド:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\backend\prepare-bundle.ps1
-npm.cmd run tauri:build
+npm run tauri:build
 ```
 
-準備スクリプトはPython公式サイトから組み込み版Pythonを、パッケージ索引から依存ライブラリをダウンロードします。既定のPython、FFmpeg、モデルの場所が異なる場合は`-Python`、`-FfmpegRoot`、`-Model`を指定してください。出力先`src-tauri\resources\analysis`が既にある場合は上書きせず停止します。`-ExecutionPolicy Bypass`はこのスクリプト実行中だけの設定です。生成物は大きいため、ディスク容量に余裕を持たせてください。
-
-### Androidエミュレーターから解析サーバーに接続する
-
-デバッグ版と同じPCの解析サーバーを使う場合、別々のPowerShellターミナルで次を実行します。
+Android APKビルド（Java 21 + Android SDK が必要）:
 
 ```powershell
-cd "C:\Dev\chord-sheet-app"
-$env:CHORD_SHEET_ANDROID_EMULATOR="1"
-& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+npx cap sync android
+.\android\gradlew.bat -p .\android assembleDebug
 ```
 
-```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" -s emulator-5554 reverse tcp:8000 tcp:8000
-```
+## 残タスク・実機検証項目
 
-端末IDは`adb devices`で確認してください。接続が切れた場合はポート転送を再設定します。この設定はエミュレーターのデバッグ用であり、実機やリリース版の接続には対応していません。サーバーはPCのローカル接続に限定し、外部ネットワークへ公開しないでください。`CHORD_SHEET_ANDROID_EMULATOR`は開発用のWebViewオリジンを許可するため、利用時以外は設定しないでください。
-
-Windowsの同梱版では、解析・キャッシュ削除・yt-dlp更新の操作時に解析サーバーを自動起動します。解析キャッシュと更新ファイルはアプリのローカルデータに保存し、既存の開発用サーバーとは別に動作します。起動に失敗した場合はエラーとログの保存先を表示します。yt-dlp更新後はアプリを再起動してください。「詳細ログ」で更新内容を確認できます。開発版やブラウザー版では従来どおり別途解析サーバーが必要です。
-
-ブラウザ確認先:
-
-```text
-http://127.0.0.1:5173/
-```
-
-Tauriデバッグビルド:
-
-```powershell
-$env:PATH="C:\Tools\node-v22.21.1;$env:USERPROFILE\.cargo\bin;$env:PATH"
-$env:CARGO_TARGET_DIR="C:\Tools\chord-sheet-target"
-cargo tauri build --debug --no-bundle
-```
-
-生成exe:
-
-```text
-C:\Tools\chord-sheet-target\debug\chord_sheet_app.exe
-```
-
-## 現在確認済みの状態
-
-- ユニットテスト: 13ファイル、47テスト成功
-- フロントエンドビルド: 成功
-- Android debug APKビルド: 成功（Android SDK Platform 35）
-- Androidエミュレーター: APKのインストールと画面表示を確認。PC側の解析サーバーへの接続と、画面からのキャッシュ削除を確認
-- Androidエミュレーター: 譜面の保存・一覧からの再選択と、アーティスト変更後の保存・アプリ再起動後の再表示を確認。削除操作も確認（再起動後の削除状態は未確認）
-- Androidエミュレーター: コード入力と運指図表示を確認
-- 運指辞書の構成音とフレット位置をテストで確認。修正版Bmの運指図をAndroidエミュレーターで確認
-- Androidエミュレーター: `.cho`・`.txt`形式の出力、Downloadsでのファイル確認、アプリへの読み込みを確認
-- Tauriデバッグexeビルド: 成功
-- Tauriネイティブアプリ実行: 前回ビルド済み
-- 開発サーバーは再起動時に確認し、既に稼働中なら二重起動しない
-- 分離したブラウザのデータでフォルダ操作、再表示、バックアップの追加・置き換えと復元失敗時のロールバックを確認。更新後のAndroid／Windows実機確認は未実施
+- [ ] Node.js / Python / Rust 環境での全テスト・ビルド実行確認（`npm run lint`, `npm test`, `npm run build`, `python -m unittest backend.test_analysis -v`, `cargo check`）
+- [ ] Windowsデスクトップ実機確認（終了時自動保存、単独画像コード／歌詞OCR、ゴミ箱復元、解析キャンセル即停止）
+- [ ] Androidエミュレーター／実機でのWebViewメモリ対策・クラッシュ検証
+- [ ] ローカルWi-Fi同期サーバーとの実運用テスト（競合解決・削除伝播の実機確認）
+- [ ] ダークモード対応（必要に応じて）
 
 ## 既知の制約
 
-- AndroidビルドにはJava 21が必要
-- ネイティブWindowsビルドではローカルターゲットとC++ Build Toolsが必要
-- ビルドターゲットはOneDrive配下ではなく`C:\Tools\chord-sheet-target`に設定
-- スマートアプリコントロールがブロックする場合、ビルドスクリプト実行を許可する必要がある
-- コード運指辞書は主要コードを内蔵した簡易辞書で、完全な`chords-db`互換ではない
-- Windows版には解析サーバー、FFmpegとsmall音声認識モデルを同梱します。Android APKには同梱されず、実機・リリース版からの接続方法は未対応です
-- 同期は接続先サーバーが別途必要で、実運用の検証は未完了です
-- 開発用のCapacitor CLIが依存する`tar`にhighのセキュリティ警告が残っています。信頼できないアーカイブをビルド処理に渡さないでください
+- 画像OCR（`/api/ocr`・`/api/ocr-sheet`）は Windows の日本語OCR（WinRT）を使用するため、Windows解析サーバーで利用できます。
+- BTCコード推定を利用する場合は、[CrispASR](https://github.com/CrispStrobe/CrispASR) および [BTC GGUFモデル](https://huggingface.co/cstr/btc-chords-GGUF)（**CC BY-NC-SA 4.0**）のライセンスを確認のうえ `backend\btc-runtime` に手動配置してください。
+- 開発用の Capacitor CLI が依存する `tar` にセキュリティ警告が残っているため、信頼できないアーカイブをビルド処理に渡さないでください。

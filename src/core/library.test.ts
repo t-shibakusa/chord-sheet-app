@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canMoveTo, childrenOf, firstLibrarySong, materializeLibrary, moveEntry, removeFolder, type LibraryEntry } from './library'
+import { canMoveTo, childrenOf, firstLibrarySong, materializeLibrary, moveEntry, pruneLibraryEntries, removeFolder, type LibraryEntry } from './library'
 
 const entries: LibraryEntry[] = [
   { kind: 'folder', id: 'folder:a', name: 'A', parentId: null, order: 0 },
@@ -33,5 +33,10 @@ describe('library organization', () => {
     const result = removeFolder(entries, 'folder:a')
     expect(childrenOf(result, null).map((entry) => entry.id)).toEqual(['folder:b', 'song:two', 'song:one'])
     expect(result.some((entry) => entry.id === 'folder:a')).toBe(false)
+  })
+
+  it('prunes orphaned song entries while keeping folders and valid songs', () => {
+    const pruned = pruneLibraryEntries(entries, new Set(['one']))
+    expect(pruned.map((entry) => entry.id)).toEqual(['folder:a', 'song:one', 'folder:b'])
   })
 })

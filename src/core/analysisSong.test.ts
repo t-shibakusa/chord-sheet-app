@@ -50,6 +50,9 @@ describe('createAnalysisSong', () => {
     expect(hasUnsavedSongChanges({ ...saved, chordProContent: 'draft' }, saved, 1)).toBe(true)
     expect(hasUnsavedSongChanges(saved, saved, 1.2)).toBe(true)
     expect(hasUnsavedSongChanges(saved, undefined, 1)).toBe(true)
+    expect(hasUnsavedSongChanges({ ...saved, preferredChordVoicings: { C: 1 } }, { ...saved, preferredChordVoicings: { C: 1 } }, 1)).toBe(false)
+    expect(hasUnsavedSongChanges({ ...saved, preferredChordVoicings: { C: 1 } }, { ...saved, preferredChordVoicings: { C: 0 } }, 1)).toBe(true)
+    expect(hasUnsavedSongChanges({ ...saved, preferredChordVoicings: { C: 1, G: 0 } }, { ...saved, preferredChordVoicings: { C: 1 } }, 1)).toBe(true)
   })
 
   it('saves an existing draft before opening the analysis result', async () => {
