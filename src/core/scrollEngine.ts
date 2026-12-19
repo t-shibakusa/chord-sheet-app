@@ -47,6 +47,30 @@ export function findActiveTimedLine(anchors: TimedAnchor[], currentTime: number)
   return active
 }
 
+export function targetYToScrollTop(targetY: number, firstTop: number, offset: number): number {
+  if (firstTop >= offset || offset <= 0) {
+    return Math.max(0, targetY - offset)
+  }
+  if (targetY <= firstTop) return 0
+  const transitionEnd = firstTop + 2 * offset
+  if (targetY < transitionEnd) {
+    return ((targetY - firstTop) * (firstTop + offset)) / (2 * offset)
+  }
+  return Math.max(0, targetY - offset)
+}
+
+export function scrollTopToTargetY(scrollTop: number, firstTop: number, offset: number): number {
+  if (firstTop >= offset || offset <= 0) {
+    return scrollTop + offset
+  }
+  if (scrollTop <= 0) return firstTop
+  const transitionScrollEnd = firstTop + offset
+  if (scrollTop < transitionScrollEnd) {
+    return firstTop + (scrollTop * 2 * offset) / transitionScrollEnd
+  }
+  return scrollTop + offset
+}
+
 export function computeTimedScrollTop(
   anchors: TimedAnchor[],
   getLineTop: (lineIndex: number) => number | undefined,
@@ -64,11 +88,11 @@ export function computeTimedScrollTop(
   }
   if (measured.length === 0) return undefined
 
-  if (currentTime <= measured[0].timestamp) {
-    const first = measured[0]
-    if (first.timestamp <= 0) return Math.max(0, first.top - offset)
+  const first = measured[0]
+  if (currentTime <= first.timestamp) {
+    if (first.timestamp <= 0) return targetYToScrollTop(first.top, first.top, offset)
     const ratio = Math.max(0, currentTime / first.timestamp)
-    return Math.max(0, first.top * ratio - offset)
+    return targetYToScrollTop(first.top * ratio, first.top, offset)
   }
 
   for (let i = 0; i < measured.length - 1; i++) {
@@ -78,12 +102,12 @@ export function computeTimedScrollTop(
       const span = next.timestamp - current.timestamp
       const ratio = span > 0 ? (currentTime - current.timestamp) / span : 0
       const targetY = current.top + (next.top - current.top) * ratio
-      return Math.max(0, targetY - offset)
+      return targetYToScrollTop(targetY, first.top, offset)
     }
   }
 
   const last = measured[measured.length - 1]
-  return Math.max(0, last.top - offset)
+  return targetYToScrollTop(last.top, first.top, offset)
 }
 
 export function estimateTimeFromScrollTop(
@@ -94,7 +118,6 @@ export function estimateTimeFromScrollTop(
 ): number {
   if (anchors.length === 0) return 0
   const offset = Math.max(0, viewportHeight * 0.28)
-  const focusY = scrollTop + offset
   const measured: Array<{ timestamp: number; top: number }> = []
   for (const anchor of anchors) {
     const top = getLineTop(anchor.lineIndex)
@@ -103,9 +126,11 @@ export function estimateTimeFromScrollTop(
     }
   }
   if (measured.length === 0) return 0
-  if (focusY <= measured[0].top) {
-    if (measured[0].top <= 0) return measured[0].timestamp
-    return Math.max(0, (focusY / measured[0].top) * measured[0].timestamp)
+  const first = measured[0]
+  const focusY = scrollTopToTargetY(scrollTop, first.top, offset)
+  if (focusY <= first.top) {
+    if (first.top <= 0) return first.timestamp
+    return Math.max(0, (focusY / first.top) * first.timestamp)
   }
   for (let i = 0; i < measured.length - 1; i++) {
     const current = measured[i]

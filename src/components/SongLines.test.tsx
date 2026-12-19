@@ -48,4 +48,25 @@ describe('SongLines', () => {
     expect(markup).toContain('nc-chord')
     expect(markup).toContain(' | ')
   })
+
+  it('aligns chord-only lines on baseline even without a trailing barline', () => {
+    const markup = renderToStaticMarkup(
+      <SongLines lines={parseChordPro('[C] | [G]')} displayedChord={(chord) => chord} />,
+    )
+    expect(markup).toContain('flex flex-wrap items-baseline')
+    expect(markup).not.toContain('<span class="whitespace-pre"></span>')
+  })
+
+  it('renders time badge and selected line marker separately for timed lyric lines', () => {
+    const markup = renderToStaticMarkup(
+      <SongLines
+        lines={parseChordPro('{time: 12.5}[C]テスト歌詞')}
+        displayedChord={(chord) => chord}
+        selectedLineIndex={0}
+      />,
+    )
+    expect(markup).toContain('data-selected="true"')
+    expect(markup).toContain('is-selected-line')
+    expect(markup).toContain('▶ 12.5秒')
+  })
 })

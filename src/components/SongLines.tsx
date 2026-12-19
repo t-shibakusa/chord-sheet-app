@@ -4,10 +4,12 @@ import type { LyricSegment, ParsedLine } from '../types/song'
 interface Props {
   lines: ParsedLine[]
   displayedChord: (chord: string) => string
-  onSeek?: (timestamp: number) => void
+  onSeek?: (timestamp: number, lineIndex: number) => void
+  onSelectLine?: (lineIndex: number, timestamp?: number) => void
   onSelectChord?: (chord: string) => void
   printing?: boolean
   activeLineIndex?: number
+  selectedLineIndex?: number
 }
 
 function renderLyricContent(lyric: string, segments?: LyricSegment[]) {
@@ -72,31 +74,45 @@ export const SongLines = memo(function SongLines({
   lines,
   displayedChord,
   onSeek,
+  onSelectLine,
   onSelectChord,
   printing = false,
   activeLineIndex,
+  selectedLineIndex,
 }: Props) {
   return lines.map((line, lineIndex) => {
     const chordOnly = line.tokens.some((token) => token.chord) &&
       line.tokens.every((token) => token.lyric.replace(/[|\s]/g, '') === '')
-    const hasTimedLyric = line.type === 'lyric-chord' && line.timestamp !== undefined &&
-      !chordOnly && line.tokens.some((token) => token.lyric.trim() !== '')
+    const hasTimedLine = line.type === 'lyric-chord' && line.timestamp !== undefined
+    const selectable = !printing && line.type === 'lyric-chord'
     const isActive = !printing && activeLineIndex === lineIndex
+    const isSelected = !printing && selectedLineIndex === lineIndex
 
     return (
       <div
         key={lineIndex}
         data-line-index={lineIndex}
-        className={`sheet-line min-h-10 ${!printing && hasTimedLyric ? 'timed-line cursor-pointer px-1' : ''} ${isActive ? 'is-active-line px-1' : ''}`}
-        onClick={() => { if (!printing && hasTimedLyric && line.timestamp !== undefined) onSeek?.(line.timestamp) }}
+        data-selected={isSelected ? 'true' : undefined}
+        className={`sheet-line min-h-10 ${selectable ? 'timed-line cursor-pointer px-1' : ''} ${isSelected ? 'is-selected-line px-1' : ''} ${isActive ? 'is-active-line px-1' : ''}`}
+        onClick={() => {
+          if (selectable) onSelectLine?.(lineIndex, line.timestamp)
+        }}
       >
         {line.type === 'comment' ? (
           <p className="muted-text my-2 text-sm font-bold">{line.tokens[0]?.lyric}</p>
         ) : line.type === 'empty' ? null : (
-          <div className="flex flex-wrap items-end">
-            {!printing && hasTimedLyric && line.timestamp !== undefined && (
-              <button type="button" className="time-badge mr-2 mb-1 px-1.5 py-0.5 text-xs">
-                {line.timestamp.toFixed(1)}秒
+          <div className={`flex flex-wrap ${chordOnly ? 'items-baseline' : 'items-end'}`}>
+            {!printing && hasTimedLine && line.timestamp !== undefined && (
+              <button
+                type="button"
+                className="time-badge mr-2 mb-1 px-1.5 py-0.5 text-xs"
+                title="この時刻から動画・音源を再生"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onSeek?.(line.timestamp as number, lineIndex)
+                }}
+              >
+                ▶ {line.timestamp.toFixed(1)}秒
               </button>
             )}
             {(line.repeatMarker === 'start' || line.repeatMarker === 'both') && (
@@ -106,9 +122,9 @@ export const SongLines = memo(function SongLines({
               const chord = token.chord ? displayedChord(token.chord) : undefined
               if (chordOnly) {
                 return (
-                  <span key={tokenIndex} className={`inline-flex items-baseline ${token.timestamp !== undefined ? 'mr-3' : ''}`}>
+                  <span key={tokenIndex} className={`inline-flex items-baseline leading-normal ${token.timestamp !== undefined ? 'mr-3' : ''}`}>
                     {chord && renderChordLabel(chord, token.syncopation, printing, onSelectChord)}
-                    <span className="whitespace-pre">{token.lyric}</span>
+                    {token.lyric ? <span className="whitespace-pre">{token.lyric}</span> : null}
                   </span>
                 )
               }

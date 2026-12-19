@@ -8,7 +8,7 @@ test.describe('Chord Sheet App E2E', () => {
       if (msg.type() === 'error') errors.push(msg.text())
     })
 
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
     await expect(page.locator('html')).toHaveAttribute('lang', 'ja')
     await expect(page.locator('html')).toHaveAttribute('translate', 'no')
     await expect(page.getByRole('button', { name: '保存' })).toBeVisible()
@@ -19,7 +19,7 @@ test.describe('Chord Sheet App E2E', () => {
     const errors: string[] = []
     page.on('pageerror', (err) => errors.push(err.message))
 
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     // Dark mode toggle
     const darkBtn = page.getByRole('button', { name: /ダーク/ })
@@ -63,7 +63,7 @@ test.describe('Chord Sheet App E2E', () => {
     const errors: string[] = []
     page.on('pageerror', (err) => errors.push(err.message))
 
-    await page.goto('/')
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
 
     // Right-pane YouTube set & clear
     await page.getByRole('button', { name: 'YouTube URLを設定' }).click()
@@ -117,6 +117,79 @@ test.describe('Chord Sheet App E2E', () => {
     await expect(imgDialog.getByText('追加済み画像（1枚・完了 1枚）')).toBeVisible()
     await imgDialog.getByRole('button', { name: 'キャンセル' }).click()
 
+    expect(errors).toEqual([])
+  })
+
+  test('selects lyric line without triggering media playback, seeks only on time badge, and aligns chord-only lines without trailing barline', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+
+    const editor = page.locator('textarea.song-editor')
+    await editor.fill('[C] | [G]\n{time: 12.5}[Am]一行目の歌詞\n{time: 24.0}[F]二行目の歌詞')
+    await page.getByRole('button', { name: '表示', exact: true }).click()
+
+    // Chord-only line without trailing | should keep C and G at identical vertical top coordinates
+    const chordLine = page.locator('[data-line-index="0"]')
+    const cBox = await chordLine.getByRole('button', { name: 'C' }).boundingBox()
+    const gBox = await chordLine.getByRole('button', { name: 'G' }).boundingBox()
+    expect(cBox).not.toBeNull()
+    expect(gBox).not.toBeNull()
+    expect(Math.abs((cBox?.y ?? 0) - (gBox?.y ?? 0))).toBeLessThanOrEqual(1.5)
+
+    // Clicking lyric line selects it as scroll start WITHOUT triggering "音声ファイルを選択してください" media seek status
+    const timedLine = page.locator('[data-line-index="1"]')
+    await timedLine.getByText('一行目の歌詞').click()
+    await expect(timedLine).toHaveAttribute('data-selected', 'true')
+    await expect(page.getByRole('status')).toHaveCount(0)
+
+    // Clicking the time badge DOES trigger media seek
+    await timedLine.getByRole('button', { name: /12\.5秒/ }).click()
+    await expect(page.getByRole('status')).toContainText('音声ファイルを選択してください')
+
+    expect(errors).toEqual([])
+  })
+
+  test('starts scrolling immediately without lag and resumes from the progressed line after stop', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+
+    // Create a tall timed sheet with 1-second spacing so active line advances rapidly
+    const manyLines = Array.from({ length: 30 }, (_, i) => `{time: ${10 + i * 0.6}}[C]行${i + 1}の歌詞テスト`).join('\n')
+    await page.locator('textarea.song-editor').fill(manyLines)
+    await page.getByRole('button', { name: '表示', exact: true }).click()
+
+    // Select line 0 and start playback
+    await page.locator('[data-line-index="0"]').click()
+    await expect(page.locator('[data-line-index="0"]')).toHaveAttribute('data-selected', 'true')
+    await page.getByRole('button', { name: '再生', exact: true }).click()
+
+    // Scroll should start moving immediately (well under 1.5s, no 10-second lag)
+    await page.waitForTimeout(1100)
+    const viewer = page.locator('article.song-viewer')
+    const scrollAfterStart = await viewer.evaluate((el) => el.scrollTop)
+    expect(scrollAfterStart).toBeGreaterThan(5)
+
+    // Wait a little more so selected line progresses past line 0, then Stop
+    await page.waitForTimeout(700)
+    await page.getByRole('button', { name: '停止', exact: true }).click()
+
+    const selectedAtStop = await page.locator('[data-selected="true"]').getAttribute('data-line-index')
+    expect(Number(selectedAtStop)).toBeGreaterThan(0)
+    const scrollAtStop = await viewer.evaluate((el) => el.scrollTop)
+
+    // Press Play again: should continue forward, NOT jump back to line 0
+    await page.getByRole('button', { name: '再生', exact: true }).click()
+    await page.waitForTimeout(400)
+    const selectedAfterResume = await page.locator('[data-selected="true"]').getAttribute('data-line-index')
+    const scrollAfterResume = await viewer.evaluate((el) => el.scrollTop)
+    expect(Number(selectedAfterResume)).toBeGreaterThanOrEqual(Number(selectedAtStop))
+    expect(scrollAfterResume).toBeGreaterThanOrEqual(scrollAtStop - 1)
+
+    await page.getByRole('button', { name: '停止', exact: true }).click()
     expect(errors).toEqual([])
   })
 })

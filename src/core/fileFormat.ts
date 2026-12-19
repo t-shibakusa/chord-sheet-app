@@ -1,3 +1,4 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Song } from '../types/song'
 
 export function sanitizeFilename(name: string): string {
@@ -76,4 +77,72 @@ export function downloadTextFile(filename: string, text: string): void {
   link.click()
   link.remove()
   URL.revokeObjectURL(url)
+}
+
+export interface SaveTextFileOptions {
+  filterName?: string
+  extensions?: string[]
+  mimeType?: string
+}
+
+interface SaveFilePickerHandle {
+  name?: string
+  createWritable: () => Promise<{
+    write: (data: string) => Promise<void>
+    close: () => Promise<void>
+  }>
+}
+
+type ShowSaveFilePicker = (options?: {
+  suggestedName?: string
+  types?: Array<{ description?: string; accept: Record<string, string[]> }>
+}) => Promise<SaveFilePickerHandle>
+
+export async function saveTextFile(
+  filename: string,
+  text: string,
+  options?: SaveTextFileOptions,
+): Promise<{ saved: boolean; path?: string }> {
+  const filterName = options?.filterName ?? 'テキストファイル'
+  const extensions = options?.extensions ?? []
+  const mimeType = options?.mimeType ?? 'text/plain'
+  const isDesktopTauri = isTauri() && !/Android|iPhone|iPad|iPod/i.test(globalThis.navigator?.userAgent ?? '')
+
+  if (isDesktopTauri) {
+    const savedPath = await invoke<string | null>('save_text_file', {
+      defaultName: filename,
+      content: text,
+      filterName,
+      extensions,
+    })
+    return savedPath ? { saved: true, path: savedPath } : { saved: false }
+  }
+
+  const picker = (globalThis as typeof globalThis & { showSaveFilePicker?: ShowSaveFilePicker }).showSaveFilePicker
+  if (typeof picker === 'function') {
+    try {
+      const acceptExtensions = extensions.map((ext) => (ext.startsWith('.') ? ext : `.${ext}`))
+      const handle = await picker({
+        suggestedName: filename,
+        ...(acceptExtensions.length > 0
+          ? { types: [{ description: filterName, accept: { [mimeType]: acceptExtensions } }] }
+          : {}),
+      })
+      const writable = await handle.createWritable()
+      await writable.write(text)
+      await writable.close()
+      return { saved: true, path: handle.name || filename }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return { saved: false }
+      }
+      if (error && typeof error === 'object' && 'name' in error && error.name === 'AbortError') {
+        return { saved: false }
+      }
+      // Fall back to standard download if picker is blocked (e.g., cross-origin iframe)
+    }
+  }
+
+  downloadTextFile(filename, text)
+  return { saved: true }
 }

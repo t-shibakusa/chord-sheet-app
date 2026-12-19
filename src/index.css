@@ -476,6 +476,12 @@ button:disabled {
   background: #f5dec9;
 }
 
+.is-selected-line {
+  border-left: 3px solid #b9563c;
+  border-radius: 5px;
+  background: #f9ecdf;
+}
+
 .repeat-marker {
   color: #8e402e;
 }
@@ -576,6 +582,11 @@ button:disabled {
   border-radius: 5px;
   background: #f6e1d1;
   color: #8e402e;
+  transition: background-color .15s ease;
+}
+
+.time-badge:hover {
+  background: #e9c5aa;
 }
 
 .viewer-chord {
@@ -797,6 +808,15 @@ button:disabled {
 
 .app-shell[data-theme="dark"] .is-active-line {
   background: rgb(244 155 106 / 14%);
+}
+
+.app-shell[data-theme="dark"] .is-selected-line {
+  border-left: 3px solid #f49b6a;
+  background: rgb(244 155 106 / 10%);
+}
+
+.app-shell[data-theme="dark"] .timed-line:hover {
+  background: rgb(255 255 255 / 5%);
 }
 
 .app-shell[data-theme="dark"] .library-row.is-selected {

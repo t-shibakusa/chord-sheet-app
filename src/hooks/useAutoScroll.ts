@@ -5,6 +5,8 @@ import {
   computeTimedScrollTop,
   estimateTimeFromScrollTop,
   findActiveTimedLine,
+  scrollTopToTargetY,
+  targetYToScrollTop,
   type TimedAnchor,
 } from '../core/scrollEngine'
 
@@ -23,6 +25,8 @@ export interface AutoScrollTimedOptions {
   anchors?: TimedAnchor[]
   mediaClockRef?: RefObject<MediaPlaybackClock | null>
   syncTimestamp?: number
+  startLineIndex?: number
+  selectionSeq?: number
   onActiveLineChange?: (lineIndex: number | undefined) => void
   onManualPauseChange?: (paused: boolean) => void
 }
@@ -33,6 +37,27 @@ function getLineTop(container: HTMLElement, lineIndex: number): number | undefin
   const el = container.querySelector<HTMLElement>(`[data-line-index="${lineIndex}"]`)
   if (!el) return undefined
   return el.offsetTop - container.offsetTop
+}
+
+function getFirstSelectableLineTop(container: HTMLElement): number {
+  const first = container.querySelector<HTMLElement>('[data-line-index]')
+  if (!first) return 0
+  return Math.max(0, first.offsetTop - container.offsetTop)
+}
+
+function findLineIndexAtFocusY(container: HTMLElement, focusY: number): number | undefined {
+  const elements = container.querySelectorAll<HTMLElement>('[data-line-index]')
+  let best: number | undefined
+  for (const el of elements) {
+    const rawIndex = el.dataset.lineIndex
+    if (rawIndex === undefined) continue
+    const idx = Number(rawIndex)
+    if (!Number.isFinite(idx)) continue
+    const top = el.offsetTop - container.offsetTop
+    if (top <= focusY + 4) best = idx
+    else break
+  }
+  return best
 }
 
 export function useAutoScroll(
@@ -48,12 +73,37 @@ export function useAutoScroll(
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null)
   const virtualTimeRef = useRef<number | null>(null)
   const lastActiveLineRef = useRef<number | undefined>(undefined)
+  const pendingSelectionRef = useRef<number | undefined>(undefined)
+  const handledSelectionSeqRef = useRef<number>(0)
 
   const anchors = timedOptions?.anchors ?? EMPTY_ANCHORS
   const mediaClockRef = timedOptions?.mediaClockRef
   const onActiveLineChange = timedOptions?.onActiveLineChange
   const onManualPauseChange = timedOptions?.onManualPauseChange
   const syncTimestamp = timedOptions?.syncTimestamp
+  const startLineIndex = timedOptions?.startLineIndex
+  const selectionSeq = timedOptions?.selectionSeq ?? 0
+
+  useEffect(() => {
+    virtualTimeRef.current = null
+    lastActiveLineRef.current = undefined
+  }, [anchors])
+
+  useEffect(() => {
+    if (selectionSeq > handledSelectionSeqRef.current) {
+      handledSelectionSeqRef.current = selectionSeq
+      pendingSelectionRef.current = startLineIndex
+      manualPauseUntilRef.current = 0
+      if (startLineIndex !== undefined) {
+        const exact = anchors.find((anchor) => anchor.lineIndex === startLineIndex)
+        if (exact) {
+          virtualTimeRef.current = exact.timestamp
+        } else {
+          virtualTimeRef.current = null
+        }
+      }
+    }
+  }, [selectionSeq, startLineIndex, anchors])
 
   useEffect(() => {
     if (syncTimestamp !== undefined && Number.isFinite(syncTimestamp)) {
@@ -68,13 +118,29 @@ export function useAutoScroll(
 
     const pauseForManualScroll = () => {
       manualPauseUntilRef.current = performance.now() + 1500
+      pendingSelectionRef.current = undefined
       if (anchors.length >= 2) {
-        virtualTimeRef.current = estimateTimeFromScrollTop(
+        const est = estimateTimeFromScrollTop(
           anchors,
           (index) => getLineTop(target, index),
           target.scrollTop,
           target.clientHeight,
         )
+        virtualTimeRef.current = est
+        const active = findActiveTimedLine(anchors, est)
+        if (active !== undefined && active !== lastActiveLineRef.current) {
+          lastActiveLineRef.current = active
+          onActiveLineChange?.(active)
+        }
+      } else {
+        const firstTop = getFirstSelectableLineTop(target)
+        const offset = Math.max(0, target.clientHeight * 0.28)
+        const focusY = scrollTopToTargetY(target.scrollTop, firstTop, offset)
+        const active = findLineIndexAtFocusY(target, focusY)
+        if (active !== undefined && active !== lastActiveLineRef.current) {
+          lastActiveLineRef.current = active
+          onActiveLineChange?.(active)
+        }
       }
     }
 
@@ -85,16 +151,11 @@ export function useAutoScroll(
       target.removeEventListener('wheel', pauseForManualScroll)
       target.removeEventListener('touchstart', pauseForManualScroll)
     }
-  }, [targetRef, visible, anchors])
+  }, [targetRef, visible, anchors, onActiveLineChange])
 
   useEffect(() => {
     const hasMediaClock = Boolean(mediaClockRef) && anchors.length > 0
     if (!isPlaying && !hasMediaClock) {
-      virtualTimeRef.current = null
-      if (lastActiveLineRef.current !== undefined) {
-        lastActiveLineRef.current = undefined
-        onActiveLineChange?.(undefined)
-      }
       void wakeLockRef.current?.release()
       wakeLockRef.current = null
       return
@@ -126,23 +187,8 @@ export function useAutoScroll(
       wakeLockRef.current = null
     }
 
-    if (isPlaying) {
-      void requestWakeLock()
-      if (anchors.length >= 2 && virtualTimeRef.current === null) {
-        virtualTimeRef.current = estimateTimeFromScrollTop(
-          anchors,
-          (index) => getLineTop(target, index),
-          target.scrollTop,
-          target.clientHeight,
-        )
-      }
-    } else {
-      virtualTimeRef.current = null
-      releaseWakeLock()
-    }
-
     const reportActiveLine = (lineIndex: number | undefined) => {
-      if (lastActiveLineRef.current !== lineIndex) {
+      if (lineIndex !== undefined && lastActiveLineRef.current !== lineIndex) {
         lastActiveLineRef.current = lineIndex
         onActiveLineChange?.(lineIndex)
       }
@@ -153,6 +199,53 @@ export function useAutoScroll(
         lastManualPausedRef.current = paused
         onManualPauseChange?.(paused)
       }
+    }
+
+    if (isPlaying) {
+      void requestWakeLock()
+      manualPauseUntilRef.current = 0
+      const pendingLine = pendingSelectionRef.current
+      pendingSelectionRef.current = undefined
+
+      const firstTop = getFirstSelectableLineTop(target)
+      const offset = Math.max(0, target.clientHeight * 0.28)
+
+      if (pendingLine !== undefined) {
+        const lineTop = getLineTop(target, pendingLine)
+        if (lineTop !== undefined && target.scrollHeight > target.clientHeight) {
+          target.scrollTop = targetYToScrollTop(lineTop, firstTop, offset)
+        }
+        if (anchors.length >= 2) {
+          const exactAnchor = anchors.find((anchor) => anchor.lineIndex === pendingLine)
+          if (exactAnchor) {
+            virtualTimeRef.current = exactAnchor.timestamp
+          } else if (lineTop !== undefined) {
+            virtualTimeRef.current = estimateTimeFromScrollTop(
+              anchors,
+              (index) => getLineTop(target, index),
+              targetYToScrollTop(lineTop, firstTop, offset),
+              target.clientHeight,
+            )
+          }
+          if (virtualTimeRef.current !== null) {
+            reportActiveLine(findActiveTimedLine(anchors, virtualTimeRef.current) ?? pendingLine)
+          }
+        } else {
+          reportActiveLine(pendingLine)
+        }
+      } else if (anchors.length >= 2) {
+        if (virtualTimeRef.current === null) {
+          virtualTimeRef.current = estimateTimeFromScrollTop(
+            anchors,
+            (index) => getLineTop(target, index),
+            target.scrollTop,
+            target.clientHeight,
+          )
+        }
+        reportActiveLine(findActiveTimedLine(anchors, virtualTimeRef.current))
+      }
+    } else {
+      releaseWakeLock()
     }
 
     const animate = (now: number) => {
@@ -167,6 +260,7 @@ export function useAutoScroll(
       if (mediaPlaying && media) {
         const elapsedSinceUpdate = Math.max(0, (now - media.updatedAt) / 1000)
         const currentMediaTime = media.time + Math.min(1, elapsedSinceUpdate)
+        virtualTimeRef.current = currentMediaTime
         reportActiveLine(findActiveTimedLine(anchors, currentMediaTime))
         if (now >= manualPauseUntilRef.current && !document.hidden && target.scrollHeight > target.clientHeight) {
           const desired = computeTimedScrollTop(
@@ -182,7 +276,7 @@ export function useAutoScroll(
       } else if (isPlaying) {
         if (now >= manualPauseUntilRef.current && !document.hidden) {
           if (anchors.length >= 2) {
-            const currentVirtual = (virtualTimeRef.current ?? 0) + (delta / 1000) * multiplier
+            const currentVirtual = (virtualTimeRef.current ?? anchors[0].timestamp) + (delta / 1000) * multiplier
             virtualTimeRef.current = currentVirtual
             reportActiveLine(findActiveTimedLine(anchors, currentVirtual))
             if (target.scrollHeight > target.clientHeight) {
@@ -201,6 +295,10 @@ export function useAutoScroll(
             remainingPixels = step.remainder
             if (step.whole > 0) {
               target.scrollBy({ top: step.whole, behavior: 'auto' })
+              const firstTop = getFirstSelectableLineTop(target)
+              const offset = Math.max(0, target.clientHeight * 0.28)
+              const focusY = scrollTopToTargetY(target.scrollTop, firstTop, offset)
+              reportActiveLine(findLineIndexAtFocusY(target, focusY))
             }
           }
         } else {

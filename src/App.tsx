@@ -5,7 +5,7 @@ import { extractYouTubeVideoId } from './core/youtube'
 import { seekAudio } from './core/mediaPlayback'
 import { transposeChord } from './core/transpose'
 import { CHORD_GROUPS, getChordVoicings, ROOTS } from './core/chordDict'
-import { downloadTextFile, parseImportedSong, sanitizeFilename, serializeSong } from './core/fileFormat'
+import { parseImportedSong, sanitizeFilename, saveTextFile, serializeSong } from './core/fileFormat'
 import { copySongBackup, parseSongBackup, serializeSongBackup, type SongBackup } from './core/songBackup'
 import { childrenOf, materializeLibrary } from './core/library'
 import { createAnalysisSong } from './core/analysisSong'
@@ -225,6 +225,8 @@ function App() {
   const [trashBusy, setTrashBusy] = useState(false)
   const [printing, setPrinting] = useState(false)
   const [activeLineIndex, setActiveLineIndex] = useState<number>()
+  const [selectedStartLine, setSelectedStartLine] = useState<{ songId: string; lineIndex: number } | null>(null)
+  const [selectionSeq, setSelectionSeq] = useState(0)
   const [syncTimestamp, setSyncTimestamp] = useState<number>()
   const [audioSource, setAudioSource] = useState<AudioSource>()
   const [audioUrl, setAudioUrl] = useState<string>()
@@ -251,6 +253,7 @@ function App() {
     activeLoopRef.current = activeLoop
   }, [activeLoop])
   const tapSyncActive = tapSync.active && tapSync.songId === song.id
+  const selectedLineIndex = selectedStartLine?.songId === song.id ? selectedStartLine.lineIndex : undefined
   const activeSetlist = useMemo(
     () => setlists.find((item) => item.id === activeSetlistId),
     [activeSetlistId, setlists],
@@ -334,7 +337,12 @@ function App() {
     }
   }, [])
 
-  const seekMedia = useCallback((timestamp: number) => {
+  const seekMedia = useCallback((timestamp: number, lineIndex?: number) => {
+    if (lineIndex !== undefined) {
+      setSelectedStartLine({ songId: song.id, lineIndex })
+      setActiveLineIndex(lineIndex)
+      setSelectionSeq((current) => current + 1)
+    }
     setSyncTimestamp(timestamp)
     if (!rightPaneOpen) {
       setStatusMessage('時刻を移動するには右ペインを表示してください')
@@ -351,7 +359,23 @@ function App() {
     } else if (!song.youtubeUrl) {
       setStatusMessage('時刻を移動するには音声ファイルを選択してください')
     }
-  }, [rightPaneOpen, song.youtubeUrl, updateMediaClock])
+  }, [rightPaneOpen, song.id, song.youtubeUrl, updateMediaClock])
+
+  const handleSelectLine = useCallback((lineIndex: number, timestamp?: number) => {
+    setSelectedStartLine({ songId: song.id, lineIndex })
+    setActiveLineIndex(lineIndex)
+    setSelectionSeq((current) => current + 1)
+    if (timestamp !== undefined) {
+      setSyncTimestamp(timestamp)
+    }
+  }, [song.id])
+
+  const handleActiveLineChange = useCallback((lineIndex: number | undefined) => {
+    setActiveLineIndex(lineIndex)
+    if (lineIndex !== undefined) {
+      setSelectedStartLine({ songId: song.id, lineIndex })
+    }
+  }, [song.id])
 
   useEffect(() => {
     void load().catch((error: unknown) => {
@@ -641,12 +665,32 @@ function App() {
     }
   }
 
-  const exportSong = (exportExtension: 'cho' | 'txt') => {
-    downloadTextFile(
-      `${sanitizeFilename(song.title)}.${exportExtension}`,
-      serializeSong(song),
-    )
-    setStatusMessage(`${exportExtension.toUpperCase()}形式でダウンロードしました`)
+  const exportSong = async (exportExtension: 'cho' | 'txt') => {
+    try {
+      const result = await saveTextFile(
+        `${sanitizeFilename(song.title)}.${exportExtension}`,
+        serializeSong(song),
+        {
+          filterName: exportExtension === 'cho' ? 'ChordPro ファイル' : 'テキストファイル',
+          extensions: [exportExtension],
+          mimeType: 'text/plain',
+        },
+      )
+      if (!result.saved) return
+      setStatusMessage(
+        result.path
+          ? `${result.path} に保存しました`
+          : `${exportExtension.toUpperCase()}形式でダウンロードしました`,
+      )
+    } catch (error) {
+      setStatusMessage(
+        typeof error === 'string'
+          ? error
+          : error instanceof Error
+            ? `エクスポートに失敗しました: ${error.message}`
+            : 'エクスポートに失敗しました',
+      )
+    }
   }
 
   const exportBackup = async () => {
@@ -656,10 +700,29 @@ function App() {
         entries: await songDb.library.toArray(),
       }))
       const sortedSongs = [...allSongs].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      downloadTextFile('chord-sheet-backup.json', serializeSongBackup(allSongs, materializeLibrary(entries, sortedSongs)))
-      setStatusMessage(`${allSongs.length}件の譜面データをバックアップしました`)
+      const result = await saveTextFile(
+        'chord-sheet-backup.json',
+        serializeSongBackup(allSongs, materializeLibrary(entries, sortedSongs)),
+        {
+          filterName: 'JSON バックアップ',
+          extensions: ['json'],
+          mimeType: 'application/json',
+        },
+      )
+      if (!result.saved) return
+      setStatusMessage(
+        result.path
+          ? `${allSongs.length}件の譜面データを ${result.path} にバックアップしました`
+          : `${allSongs.length}件の譜面データをバックアップしました`,
+      )
     } catch (error) {
-      setStatusMessage(error instanceof Error ? `バックアップに失敗しました: ${error.message}` : 'バックアップに失敗しました')
+      setStatusMessage(
+        typeof error === 'string'
+          ? error
+          : error instanceof Error
+            ? `バックアップに失敗しました: ${error.message}`
+            : 'バックアップに失敗しました',
+      )
     }
   }
 
@@ -1347,7 +1410,9 @@ function App() {
     anchors: timedAnchors,
     mediaClockRef,
     syncTimestamp,
-    onActiveLineChange: setActiveLineIndex,
+    startLineIndex: selectedLineIndex,
+    selectionSeq,
+    onActiveLineChange: handleActiveLineChange,
     onManualPauseChange: setManualScrollPaused,
   })
 
@@ -1435,7 +1500,7 @@ function App() {
                   <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); setTextSheetOpen(true) }}>テキスト譜面を変換…</button>
                   <div className="border-t px-3 pt-2 text-xs text-slate-500">保存・出力</div>
                   {(['cho', 'txt'] as const).map((format) => (
-                    <button key={format} type="button" className="block w-full px-5 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); exportSong(format) }}>.{format}</button>
+                    <button key={format} type="button" className="block w-full px-5 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); void exportSong(format) }}>.{format}</button>
                   ))}
                   <button type="button" className="block w-full border-t px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); backupInputRef.current?.click() }}>インポート（DB復元）</button>
                   <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); void exportBackup() }}>エクスポート（DBバックアップ）</button>
@@ -2078,8 +2143,10 @@ function App() {
                     lines={lines}
                     displayedChord={displayedChord}
                     onSeek={seekMedia}
+                    onSelectLine={handleSelectLine}
                     onSelectChord={selectChord}
                     activeLineIndex={tapSyncActive ? tapSync.lineIndex : activeLineIndex}
+                    selectedLineIndex={tapSyncActive ? undefined : selectedLineIndex}
                   />
                 </article>
               </div>

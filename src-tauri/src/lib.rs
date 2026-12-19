@@ -36,6 +36,29 @@ async fn pick_audio_file(app: tauri::AppHandle) -> Result<Option<String>, String
   }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+async fn save_text_file(
+  default_name: String,
+  content: String,
+  filter_name: String,
+  extensions: Vec<String>,
+) -> Result<Option<String>, String> {
+  let mut dialog = rfd::FileDialog::new().set_file_name(&default_name);
+  let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+  if !ext_refs.is_empty() {
+    dialog = dialog.add_filter(&filter_name, &ext_refs);
+  }
+  match dialog.save_file() {
+    Some(path) => {
+      std::fs::write(&path, content.as_bytes())
+        .map_err(|error| format!("ファイルの保存に失敗しました: {error}"))?;
+      Ok(Some(path.to_string_lossy().into_owned()))
+    }
+    None => Ok(None),
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   let builder = tauri::Builder::default();
@@ -51,10 +74,10 @@ pub fn run() {
   );
   #[cfg(not(any(target_os = "android", target_os = "ios")))]
   #[cfg(not(target_os = "windows"))]
-  let builder = builder.invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file]);
+  let builder = builder.invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file, save_text_file]);
   #[cfg(target_os = "windows")]
   let builder = builder.manage(AnalysisServerState::default())
-    .invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file, analysis_server_url]);
+    .invoke_handler(tauri::generate_handler![pick_audio_file, prepare_audio_file, save_text_file, analysis_server_url]);
   builder
     .on_window_event(|window, event| {
       #[cfg(not(any(target_os = "android", target_os = "ios")))]

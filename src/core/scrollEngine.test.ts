@@ -80,4 +80,32 @@ describe('timed scroll synchronization', () => {
     expect(computeTimedScrollTop(anchors, getTop, 40, 100)).toBeCloseTo(272)
     expect(computeTimedScrollTop([], getTop, 10, 100)).toBeUndefined()
   })
+
+  it('starts scrolling immediately without dead-zone lag when the first line is above the viewport offset', () => {
+    // Realistic tall viewport (height=700 => offset=196) where first line is near the top (top=24)
+    const topLines = parseChordPro([
+      '{time: 10}[C]一行目',
+      '{time: 20}[G]二行目',
+      '{time: 30}[Am]三行目',
+      '{time: 40}[F]四行目',
+    ].join('\n'))
+    const topAnchors = extractTimedAnchors(topLines)
+    const topMap = new Map<number, number>([
+      [0, 24],
+      [1, 84],
+      [2, 144],
+      [3, 500],
+    ])
+    const getTop = (index: number) => topMap.get(index)
+
+    const atStart = computeTimedScrollTop(topAnchors, getTop, 10, 700)!
+    const oneSecLater = computeTimedScrollTop(topAnchors, getTop, 11, 700)!
+    expect(atStart).toBe(0)
+    expect(oneSecLater).toBeGreaterThan(2)
+    // Round-trip inverse estimation at top and mid-ramp
+    expect(estimateTimeFromScrollTop(topAnchors, getTop, 0, 700)).toBeCloseTo(10)
+    expect(estimateTimeFromScrollTop(topAnchors, getTop, oneSecLater, 700)).toBeCloseTo(11)
+    // Steady state past transition matches standard targetY - offset
+    expect(computeTimedScrollTop(topAnchors, getTop, 40, 700)).toBeCloseTo(500 - 196)
+  })
 })
