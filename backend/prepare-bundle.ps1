@@ -38,7 +38,7 @@ try {
     & $Python -m pip install --target (Join-Path $runtime 'site-packages') -r (Join-Path $PSScriptRoot 'requirements-bundle.txt')
     if ($LASTEXITCODE -ne 0) { throw 'Failed to prepare analysis server dependencies' }
     $backend = New-Item -ItemType Directory -Path (Join-Path $output 'backend')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'main.py'), (Join-Path $PSScriptRoot 'server.py'), (Join-Path $PSScriptRoot 'ocr.ps1') -Destination $backend.FullName
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'main.py'), (Join-Path $PSScriptRoot 'audioclear.py'), (Join-Path $PSScriptRoot 'server.py'), (Join-Path $PSScriptRoot 'ocr.ps1') -Destination $backend.FullName
     $ffmpeg = New-Item -ItemType Directory -Path (Join-Path $output 'ffmpeg')
     Copy-Item -LiteralPath (Join-Path $FfmpegRoot 'bin\ffmpeg.exe'), (Join-Path $FfmpegRoot 'bin\ffprobe.exe'), (Join-Path $FfmpegRoot 'LICENSE') -Destination $ffmpeg.FullName
     $modelOutput = New-Item -ItemType Directory -Path (Join-Path $output 'model')
@@ -46,7 +46,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $Model $file) -Destination $modelOutput.FullName
     }
     $env:CHORD_SHEET_CACHE_DIR = [System.IO.Path]::GetTempPath()
-    & (Join-Path $runtime 'python.exe') -B -c 'import backend.main, uvicorn, librosa, faster_whisper, yt_dlp, pip'
+    & (Join-Path $runtime 'python.exe') -B -c 'import backend.main, backend.audioclear, uvicorn, librosa, faster_whisper, yt_dlp, yt_dlp_ejs, requests, pip'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to import bundled Python dependencies' }
     Write-Output "Analysis server bundle prepared: $output"
 } finally {
