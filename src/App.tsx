@@ -10,7 +10,21 @@ import { copySongBackup, parseSongBackup, serializeSongBackup, type SongBackup }
 import { childrenOf, materializeLibrary } from './core/library'
 import { createAnalysisSong } from './core/analysisSong'
 import { autoSaveDelay } from './core/autoSave'
-import { insertCommentTag } from './core/editor'
+import {
+  findNextStampableLineIndex,
+  insertCommentTag,
+  nudgeChordAtCursor,
+  stampLineTimestamp,
+  wrapSelectionWithRuby,
+} from './core/editor'
+import {
+  formatMediaTime,
+  isValidLoopRange,
+  PLAYBACK_RATES,
+  shouldLoopBack,
+  type PlaybackRate,
+} from './core/mediaLoop'
+import { adjacentSetlistSongId, resolveSetlistSongs, type Setlist } from './core/setlist'
 import { getDeviceId } from './core/deviceId'
 import { extractTimedAnchors } from './core/scrollEngine'
 import { mergeSongList, type SyncConflict } from './core/syncMerge'
@@ -23,14 +37,23 @@ import {
   loadCountInEnabled,
   loadFontPreset,
   loadFontScale,
+  loadPedalMode,
+  loadThemeMode,
+  loadTwoColumnView,
   saveAnalysisBarOpen,
   saveAnalysisChordModel,
   saveCountInEnabled,
   saveFontPreset,
   saveFontScale,
+  savePedalMode,
+  saveThemeMode,
+  saveTwoColumnView,
   type AnalysisChordOption,
   type FontPreset,
+  type PedalMode,
+  type ThemeMode,
 } from './core/uiPrefs'
+import { MetronomeEngine } from './services/metronome'
 import { ChordDiagram } from './components/Diagram/ChordDiagram'
 import { useSongStore } from './store/useSongStore'
 import { usePlayerStore } from './store/usePlayerStore'
@@ -47,12 +70,15 @@ import { LibrarySidebar } from './components/LibrarySidebar'
 import { LyricsImageModal } from './components/LyricsImageModal'
 import { ImageSheetModal } from './components/ImageSheetModal'
 import { SongLines } from './components/SongLines'
-import { PrintSheet } from './components/PrintSheet'
+import { PrintSetlist, PrintSheet } from './components/PrintSheet'
 import { TrashModal } from './components/TrashModal'
 import { HistoryModal } from './components/HistoryModal'
 import { BackupRestoreModal } from './components/BackupRestoreModal'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { AudioClearModal } from './components/AudioClearModal'
+import { CapoSuggestModal } from './components/CapoSuggestModal'
+import { TextSheetImportModal } from './components/TextSheetImportModal'
+import { SetlistModal } from './components/SetlistModal'
 import { audioDb, songDb, type SongHistory } from './db/songDb'
 import type { AnalysisJob } from './types/api'
 import type { Song } from './types/song'
@@ -143,12 +169,27 @@ function App() {
 
   const [mode, setMode] = useState<'edit' | 'view' | 'split'>('edit')
   const [focusMode, setFocusMode] = useState(false)
+  const [themeMode, setThemeMode] = useState<ThemeMode>(loadThemeMode)
+  const [twoColumnView, setTwoColumnView] = useState<boolean>(loadTwoColumnView)
+  const [pedalMode, setPedalMode] = useState<PedalMode>(loadPedalMode)
   const [fontPreset, setFontPreset] = useState<FontPreset>(loadFontPreset)
   const [viewerFontScale, setViewerFontScale] = useState<number>(loadFontScale)
   const [analysisBarOpen, setAnalysisBarOpen] = useState<boolean>(loadAnalysisBarOpen)
   const [analysisChordModel, setAnalysisChordModel] = useState<AnalysisChordOption>(loadAnalysisChordModel)
   const [audioClearConfigured, setAudioClearConfigured] = useState<boolean>(() => Boolean(loadAudioClearApiKey()))
   const [audioClearOpen, setAudioClearOpen] = useState(false)
+  const [capoSuggestOpen, setCapoSuggestOpen] = useState(false)
+  const [textSheetOpen, setTextSheetOpen] = useState(false)
+  const [setlistOpen, setSetlistOpen] = useState(false)
+  const [setlists, setSetlists] = useState<Setlist[]>([])
+  const [activeSetlistId, setActiveSetlistId] = useState<string | undefined>(undefined)
+  const [printSetlistSongs, setPrintSetlistSongs] = useState<Song[] | undefined>(undefined)
+  const [playbackRate, setPlaybackRate] = useState<PlaybackRate>(1)
+  const [abLoop, setAbLoop] = useState<{ songId: string; start?: number; end?: number; enabled: boolean }>({ songId: '', enabled: false })
+  const [mediaDisplayTime, setMediaDisplayTime] = useState<number | undefined>(undefined)
+  const [tapSync, setTapSync] = useState<{ songId: string; active: boolean; lineIndex: number }>({ songId: '', active: false, lineIndex: 0 })
+  const [metronomeOn, setMetronomeOn] = useState(false)
+  const [metronomeBeat, setMetronomeBeat] = useState(0)
   const [countInEnabled, setCountInEnabled] = useState<boolean>(loadCountInEnabled)
   const [countInSeconds, setCountInSeconds] = useState<number>()
   const [manualScrollPaused, setManualScrollPaused] = useState(false)
@@ -199,6 +240,26 @@ function App() {
   const viewerRef = useRef<HTMLElement>(null)
   const fileMenuRef = useRef<HTMLDivElement>(null)
   const mediaClockRef = useRef<MediaPlaybackClock | null>(null)
+  const metronomeRef = useRef<MetronomeEngine | null>(null)
+  const lastLoopSeekAtRef = useRef(0)
+  const activeLoop = useMemo(
+    () => (abLoop.songId === song.id ? abLoop : { songId: song.id, start: undefined, end: undefined, enabled: false }),
+    [abLoop, song.id],
+  )
+  const activeLoopRef = useRef(activeLoop)
+  useEffect(() => {
+    activeLoopRef.current = activeLoop
+  }, [activeLoop])
+  const tapSyncActive = tapSync.active && tapSync.songId === song.id
+  const activeSetlist = useMemo(
+    () => setlists.find((item) => item.id === activeSetlistId),
+    [activeSetlistId, setlists],
+  )
+  const activeSetlistSongs = useMemo(
+    () => (activeSetlist ? resolveSetlistSongs(activeSetlist, songs) : []),
+    [activeSetlist, songs],
+  )
+  const activeSetlistIndex = activeSetlistSongs.findIndex((item) => item.id === song.id)
   const analysisSourceRef = useRef<{ jobId: string; youtubeUrl?: string; fileTitle?: string; audioPath?: string }>()
   const handledJobsRef = useRef(new Set<string>())
 
@@ -221,14 +282,56 @@ function App() {
       setPlaying(true)
       return
     }
+    if (!metronomeRef.current) metronomeRef.current = new MetronomeEngine()
+    metronomeRef.current.beep(countInSeconds === 1)
     const timer = window.setTimeout(() => {
       setCountInSeconds((current) => (current === undefined ? undefined : current - 1))
     }, 1000)
     return () => window.clearTimeout(timer)
   }, [countInSeconds, setPlaying])
 
+  useEffect(() => {
+    metronomeRef.current?.setBpm(song.bpm)
+  }, [song.bpm])
+
+  useEffect(() => {
+    return () => {
+      metronomeRef.current?.dispose()
+      metronomeRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate
+    }
+  }, [playbackRate, audioUrl])
+
+  useEffect(() => {
+    let active = true
+    void songDb.setlists.orderBy('updatedAt').reverse().toArray()
+      .then((list) => { if (active) setSetlists(list) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
   const updateMediaClock = useCallback((time: number, playing: boolean) => {
     mediaClockRef.current = { time, playing, updatedAt: performance.now() }
+    const rounded = Math.floor(time * 10) / 10
+    setMediaDisplayTime((prev) => (prev === rounded ? prev : rounded))
+
+    const loop = activeLoopRef.current
+    if (playing && shouldLoopBack(time, loop.start, loop.end, loop.enabled) && loop.start !== undefined) {
+      const now = performance.now()
+      if (now - lastLoopSeekAtRef.current > 400) {
+        lastLoopSeekAtRef.current = now
+        if (audioRef.current && !audioRef.current.paused) {
+          audioRef.current.currentTime = loop.start
+        }
+        youtubeRef.current?.seekTo(loop.start)
+        mediaClockRef.current = { time: loop.start, playing: true, updatedAt: now }
+      }
+    }
   }, [])
 
   const seekMedia = useCallback((timestamp: number) => {
@@ -262,7 +365,10 @@ function App() {
 
   useEffect(() => {
     const handleBeforePrint = () => flushSync(() => setPrinting(true))
-    const handleAfterPrint = () => setPrinting(false)
+    const handleAfterPrint = () => {
+      setPrinting(false)
+      setPrintSetlistSongs(undefined)
+    }
     window.addEventListener('beforeprint', handleBeforePrint)
     window.addEventListener('afterprint', handleAfterPrint)
     return () => {
@@ -967,6 +1073,223 @@ function App() {
     })
   }
 
+  const insertRuby = () => {
+    const textarea = textareaRef.current
+    const start = textarea?.selectionStart ?? song.chordProContent.length
+    const end = textarea?.selectionEnd ?? start
+    const selected = song.chordProContent.slice(start, end)
+    const reading = window.prompt(
+      selected ? `「${selected}」のふりがなを入力してください` : 'ルビのふりがなを入力してください',
+      '',
+    )
+    if (reading === null) return
+    const wrapped = wrapSelectionWithRuby(song.chordProContent, start, end, reading)
+    if (!textarea) {
+      updateDraft({ chordProContent: wrapped.content })
+      return
+    }
+    const replacement = wrapped.content.slice(start, wrapped.content.length - (song.chordProContent.length - end))
+    insertTextPreservingUndo(
+      textarea,
+      replacement,
+      start,
+      end,
+      wrapped.selectionStart,
+      () => updateDraft({ chordProContent: wrapped.content }),
+    )
+  }
+
+  const handleEditorKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    const direction: -1 | 1 = event.key === 'ArrowLeft' ? -1 : 1
+    const textarea = event.currentTarget
+    const nudged = nudgeChordAtCursor(textarea.value, textarea.selectionStart, direction)
+    if (!nudged) return
+    event.preventDefault()
+    updateDraft({ chordProContent: nudged.content })
+    requestAnimationFrame(() => {
+      textarea.focus()
+      textarea.setSelectionRange(nudged.selectionStart, nudged.selectionEnd)
+    })
+  }
+
+  const toggleMetronome = () => {
+    if (!metronomeRef.current) metronomeRef.current = new MetronomeEngine()
+    if (metronomeOn) {
+      metronomeRef.current.stop()
+      setMetronomeOn(false)
+      setMetronomeBeat(0)
+      return
+    }
+    const started = metronomeRef.current.start(song.bpm, (beat) => setMetronomeBeat(beat))
+    if (started) {
+      setMetronomeOn(true)
+    } else {
+      setStatusMessage('このブラウザではメトロノームの音声出力を利用できません')
+    }
+  }
+
+  const toggleThemeMode = () => {
+    setThemeMode((current) => {
+      const next: ThemeMode = current === 'dark' ? 'light' : 'dark'
+      saveThemeMode(next)
+      return next
+    })
+  }
+
+  const toggleTwoColumnView = () => {
+    setTwoColumnView((current) => {
+      const next = !current
+      saveTwoColumnView(next)
+      return next
+    })
+  }
+
+  const handlePedalModeChange = (next: PedalMode) => {
+    setPedalMode(next)
+    savePedalMode(next)
+  }
+
+  const currentMediaSeconds = (): number => {
+    if (audioRef.current && !audioRef.current.paused) return audioRef.current.currentTime
+    if (mediaClockRef.current) {
+      const elapsed = mediaClockRef.current.playing
+        ? ((performance.now() - mediaClockRef.current.updatedAt) / 1000) * playbackRate
+        : 0
+      return Math.max(0, mediaClockRef.current.time + elapsed)
+    }
+    return audioRef.current?.currentTime ?? 0
+  }
+
+  const toggleTapSync = () => {
+    if (tapSyncActive) {
+      setTapSync({ songId: song.id, active: false, lineIndex: 0 })
+      return
+    }
+    const first = findNextStampableLineIndex(song.chordProContent, 0)
+    if (first < 0) {
+      setStatusMessage('時刻を打ち込める歌詞・コード行がありません')
+      return
+    }
+    if (mode === 'edit') setMode('split')
+    setTapSync({ songId: song.id, active: true, lineIndex: first })
+    setStatusMessage('時刻タップ同期を開始しました。音源を再生しながら Space または記録ボタンで行ごとに打刻できます')
+  }
+
+  const recordTapSyncLine = () => {
+    if (!tapSyncActive) return
+    const nowSec = currentMediaSeconds()
+    const updated = stampLineTimestamp(song.chordProContent, tapSync.lineIndex, nowSec)
+    updateDraft({ chordProContent: updated })
+    const nextIdx = findNextStampableLineIndex(updated, tapSync.lineIndex + 1)
+    if (nextIdx < 0) {
+      setTapSync({ songId: song.id, active: false, lineIndex: 0 })
+      setStatusMessage('最後の行まで時刻を記録しました')
+    } else {
+      setTapSync({ songId: song.id, active: true, lineIndex: nextIdx })
+    }
+  }
+
+  const stepTapSyncLine = (delta: -1 | 1) => {
+    if (!tapSyncActive) return
+    const rawLines = song.chordProContent.split(/\r?\n/)
+    if (delta === 1) {
+      const nextIdx = findNextStampableLineIndex(song.chordProContent, tapSync.lineIndex + 1)
+      if (nextIdx >= 0) setTapSync({ songId: song.id, active: true, lineIndex: nextIdx })
+      return
+    }
+    for (let i = tapSync.lineIndex - 1; i >= 0; i--) {
+      if (rawLines[i].trim() && findNextStampableLineIndex(rawLines[i], 0) === 0) {
+        setTapSync({ songId: song.id, active: true, lineIndex: i })
+        return
+      }
+    }
+  }
+
+  const setLoopPoint = (point: 'start' | 'end') => {
+    const nowSec = Math.round(currentMediaSeconds() * 10) / 10
+    setAbLoop((current) => {
+      const base = current.songId === song.id ? current : { songId: song.id, enabled: false }
+      const next = { ...base, [point]: nowSec }
+      const valid = isValidLoopRange(next.start, next.end)
+      return { ...next, enabled: valid ? true : base.enabled }
+    })
+  }
+
+  const toggleLoopEnabled = () => {
+    if (!isValidLoopRange(activeLoop.start, activeLoop.end)) {
+      setStatusMessage('A点とB点（0.5秒以上の間隔）を設定してください')
+      return
+    }
+    setAbLoop((current) => {
+      const base = current.songId === song.id ? current : { songId: song.id, enabled: false }
+      return { ...base, enabled: !base.enabled }
+    })
+  }
+
+  const clearLoop = () => {
+    setAbLoop({ songId: song.id, start: undefined, end: undefined, enabled: false })
+  }
+
+  const handleSaveSetlist = async (setlist: Setlist) => {
+    await songDb.setlists.put(setlist)
+    const all = await songDb.setlists.orderBy('updatedAt').reverse().toArray()
+    setSetlists(all)
+  }
+
+  const handleDeleteSetlist = async (id: string) => {
+    await songDb.setlists.delete(id)
+    if (activeSetlistId === id) setActiveSetlistId(undefined)
+    const all = await songDb.setlists.orderBy('updatedAt').reverse().toArray()
+    setSetlists(all)
+  }
+
+  const handleStartSetlist = (setlist: Setlist) => {
+    const resolved = resolveSetlistSongs(setlist, songs)
+    if (resolved.length === 0) return
+    setActiveSetlistId(setlist.id)
+    if (resolved[0].id !== song.id && confirmLeavingEditor()) {
+      select(resolved[0].id)
+    }
+    setMode('view')
+    setStatusMessage(`セットリスト「${setlist.name}」（全${resolved.length}曲）を開始しました`)
+  }
+
+  const handlePrintSetlist = (setlist: Setlist) => {
+    const resolved = resolveSetlistSongs(setlist, songs)
+    if (resolved.length === 0) return
+    flushSync(() => {
+      setPrintSetlistSongs(resolved)
+      setPrinting(true)
+    })
+    window.print()
+  }
+
+  const stepSetlistSong = (delta: -1 | 1) => {
+    if (!activeSetlist) return
+    const targetId = adjacentSetlistSongId(activeSetlist, songs, song.id, delta)
+    if (!targetId) {
+      setStatusMessage(delta > 0 ? 'セットリストの最後の曲です' : 'セットリストの最初の曲です')
+      return
+    }
+    if (targetId !== song.id && confirmLeavingEditor()) {
+      select(targetId)
+      if (viewerRef.current) viewerRef.current.scrollTop = 0
+    }
+  }
+
+  const handlePageTurn = (direction: -1 | 1) => {
+    if (pedalMode === 'play') {
+      togglePlayback()
+      return
+    }
+    const target = viewerRef.current
+    if (!target) return
+    const step = Math.max(160, Math.round(target.clientHeight * 0.6))
+    target.scrollBy({ top: step * direction, behavior: 'smooth' })
+  }
+
   const toggleCountIn = (enabled: boolean) => {
     setCountInEnabled(enabled)
     saveCountInEnabled(enabled)
@@ -1001,14 +1324,19 @@ function App() {
   }, [])
 
   useKeyboardShortcuts({
-    enabled: !analysisFinishing && !pendingAnalysis && !imageSheetOpen && !trashOpen && !syncOpen && !shortcutsOpen && !audioClearOpen && history === undefined,
+    enabled: !analysisFinishing && !pendingAnalysis && !imageSheetOpen && !trashOpen && !syncOpen && !shortcutsOpen && !audioClearOpen && !capoSuggestOpen && !textSheetOpen && !setlistOpen && history === undefined,
     onTogglePlaying: togglePlayback,
     onAdjustSpeed: adjustMultiplier,
     onSave: () => void save(),
     onOpen: () => { if (confirmLeavingEditor()) fileInputRef.current?.click() },
     onCopy: () => void copySong(),
+    onPageTurn: handlePageTurn,
+    onSetlistStep: stepSetlistSong,
+    onTapSync: recordTapSyncLine,
+    tapSyncActive,
     onEscape: () => {
-      if (fileMenuOpen) setFileMenuOpen(false)
+      if (tapSyncActive) setTapSync({ songId: song.id, active: false, lineIndex: 0 })
+      else if (fileMenuOpen) setFileMenuOpen(false)
       else if (mobileLibraryOpen) setMobileLibraryOpen(false)
       else if (focusMode) setFocusMode(false)
       else changeMode('edit')
@@ -1045,7 +1373,7 @@ function App() {
   )
 
   return (
-    <main className="app-shell min-h-screen" data-font={fontPreset}>
+    <main className="app-shell min-h-screen" data-font={fontPreset} data-theme={themeMode}>
       <fieldset disabled={analysisFinishing} className="contents" aria-busy={analysisFinishing}>
         {!focusMode && (
           <nav className="menu-bar sticky top-0 z-30 flex flex-wrap items-center text-sm" aria-label="メニュー">
@@ -1104,6 +1432,7 @@ function App() {
                 <div className="menu-dropdown absolute left-0 top-full z-30 min-w-48 py-1 shadow-lg">
                   <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); if (confirmLeavingEditor()) fileInputRef.current?.click() }}>開く</button>
                   <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); setImageSheetOpen(true) }}>画像から譜面作成…</button>
+                  <button type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); setTextSheetOpen(true) }}>テキスト譜面を変換…</button>
                   <div className="border-t px-3 pt-2 text-xs text-slate-500">保存・出力</div>
                   {(['cho', 'txt'] as const).map((format) => (
                     <button key={format} type="button" className="block w-full px-5 py-2 text-left hover:bg-slate-100" onClick={() => { setFileMenuOpen(false); exportSong(format) }}>.{format}</button>
@@ -1125,12 +1454,24 @@ function App() {
             >
               取り込み・解析 {showAnalysisBar ? '▴' : '▾'}
             </button>
+            <button type="button" className="menu-button" onClick={() => setSetlistOpen(true)}>
+              セットリスト{activeSetlist ? ' ●' : ''}
+            </button>
             <button type="button" className="menu-button" onClick={() => void clearCache()}>キャッシュ削除</button>
             <button type="button" className="menu-button" onClick={() => setSyncOpen(true)}>同期</button>
             <button type="button" className="menu-button" onClick={() => setAudioClearOpen(true)}>
               AudioClear設定{audioClearConfigured ? ' ●' : ''}
             </button>
             <button type="button" className="menu-button" onClick={() => void refreshYtdlp()}>yt-dlp更新</button>
+            <button
+              type="button"
+              className="menu-button"
+              aria-pressed={themeMode === 'dark'}
+              title="ライト / ダークモード切替"
+              onClick={toggleThemeMode}
+            >
+              {themeMode === 'dark' ? '☀ ライト' : '🌙 ダーク'}
+            </button>
             <select
               aria-label="フォント切替"
               title="表示フォント"
@@ -1186,7 +1527,45 @@ function App() {
                 <span className="min-w-[2.8rem] text-center font-bold">{Math.round(viewerFontScale * 100)}%</span>
                 <button type="button" aria-label="文字を大きくする" className="speed-control-btn px-2 py-0.5 font-bold" onClick={() => adjustFontScale(0.1)}>A＋</button>
               </div>
+              <button
+                type="button"
+                className="menu-button text-xs"
+                aria-pressed={metronomeOn}
+                onClick={toggleMetronome}
+              >
+                {metronomeOn ? `メトロノーム停止 (${metronomeBeat || 1})` : 'メトロノーム'}
+              </button>
+              <button
+                type="button"
+                className="menu-button text-xs"
+                aria-pressed={twoColumnView}
+                onClick={toggleTwoColumnView}
+              >
+                {twoColumnView ? '2段組: ON' : '2段組'}
+              </button>
+              <button type="button" className="menu-button text-xs" onClick={toggleThemeMode}>
+                {themeMode === 'dark' ? '☀' : '🌙'}
+              </button>
               <button type="button" className="mode-button" onClick={toggleFocusMode}>通常表示に戻る (Esc)</button>
+            </div>
+          </div>
+        )}
+
+        {activeSetlist && (
+          <div className="setlist-banner flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">セットリスト: {activeSetlist.name}</span>
+              <span>
+                {activeSetlistIndex >= 0
+                  ? `(${activeSetlistIndex + 1} / ${activeSetlistSongs.length} 曲目)`
+                  : `(全 ${activeSetlistSongs.length} 曲)`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button type="button" className="menu-button text-xs" onClick={() => stepSetlistSong(-1)}>← 前の曲</button>
+              <button type="button" className="menu-button text-xs" onClick={() => stepSetlistSong(1)}>次の曲 →</button>
+              <button type="button" className="menu-button text-xs" onClick={() => setSetlistOpen(true)}>一覧</button>
+              <button type="button" className="menu-button text-xs" onClick={() => setActiveSetlistId(undefined)}>解除</button>
             </div>
           </div>
         )}
@@ -1370,11 +1749,18 @@ function App() {
                       className="ml-2 w-16 rounded border px-2 py-1"
                       type="number"
                       min="0"
-                      max="7"
+                      max="9"
                       value={song.capo}
-                      onChange={(event) => updateDraft({ capo: clampInt(event.target.value, 0, 7, 0) })}
+                      onChange={(event) => updateDraft({ capo: clampInt(event.target.value, 0, 9, 0) })}
                     />
                   </label>
+                  <button
+                    type="button"
+                    className="menu-button text-xs"
+                    onClick={() => setCapoSuggestOpen(true)}
+                  >
+                    カポ提案
+                  </button>
                   <span className="key-guide-pill">{keyGuide}</span>
                   <label className="text-sm">
                     BPM
@@ -1387,6 +1773,14 @@ function App() {
                       onChange={(event) => updateDraft({ bpm: clampInt(event.target.value, 30, 300, 120) })}
                     />
                   </label>
+                  <button
+                    type="button"
+                    className={metronomeOn ? 'button-stop text-xs' : 'menu-button text-xs'}
+                    aria-pressed={metronomeOn}
+                    onClick={toggleMetronome}
+                  >
+                    {metronomeOn ? `メトロノーム停止 (${metronomeBeat || 1})` : 'メトロノーム'}
+                  </button>
                   <div className="flex items-center gap-1 text-sm">
                     <span>速度</span>
                     <button
@@ -1468,6 +1862,22 @@ function App() {
                     >
                       演奏モード
                     </button>
+                    <button
+                      type="button"
+                      className="menu-button py-2"
+                      aria-pressed={twoColumnView}
+                      onClick={toggleTwoColumnView}
+                    >
+                      {twoColumnView ? '2段組: ON' : '2段組'}
+                    </button>
+                    <button
+                      type="button"
+                      className={tapSyncActive ? 'button-stop text-xs' : 'menu-button py-2'}
+                      aria-pressed={tapSyncActive}
+                      onClick={toggleTapSync}
+                    >
+                      {tapSyncActive ? 'タップ同期中' : '時刻タップ同期'}
+                    </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {(mode === 'view' || mode === 'split') && (
@@ -1512,6 +1922,30 @@ function App() {
                     value={song.artist}
                     onChange={(event) => updateDraft({ artist: event.target.value })}
                   />
+                  <input
+                    className="rounded border px-3 py-1.5 text-sm"
+                    aria-label="チューニング"
+                    list="tuning-presets"
+                    placeholder="チューニング（例: レギュラー / 半音下げ / Drop D）"
+                    value={song.tuning ?? ''}
+                    onChange={(event) => updateDraft({ tuning: event.target.value })}
+                  />
+                  <datalist id="tuning-presets">
+                    <option value="レギュラー" />
+                    <option value="半音下げ" />
+                    <option value="全音下げ" />
+                    <option value="Drop D" />
+                    <option value="DADGAD" />
+                    <option value="Open G" />
+                    <option value="Open D" />
+                  </datalist>
+                  <input
+                    className="rounded border px-3 py-1.5 text-sm"
+                    aria-label="演奏メモ"
+                    placeholder="演奏メモ（ストローク・アルペジオ・注意点など）"
+                    value={song.memo ?? ''}
+                    onChange={(event) => updateDraft({ memo: event.target.value })}
+                  />
                 </div>
                 {usedRawChords.length > 0 && (
                   <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
@@ -1530,6 +1964,8 @@ function App() {
                 )}
                 <div className="chord-palette mb-3 flex flex-wrap items-start gap-2 border-b pb-3">
                   <button type="button" className="chord-button px-2 py-1 text-sm font-semibold" onClick={insertComment}>コメント</button>
+                  <button type="button" className="chord-button px-2 py-1 text-sm font-semibold" onClick={insertRuby}>ルビ</button>
+                  <button type="button" className="menu-button py-1.5 text-xs" onClick={() => setTextSheetOpen(true)}>テキスト譜面変換</button>
                   <label className="flex items-center gap-2 text-sm">
                     ベース音
                     <select value={chordBass} onChange={(event) => setChordBass(event.target.value)} className="px-2 py-1">
@@ -1577,6 +2013,7 @@ function App() {
                   ref={textareaRef}
                   className="song-editor h-[58vh] w-full resize-none p-4 text-sm"
                   value={song.chordProContent}
+                  onKeyDown={handleEditorKeyDown}
                   onChange={(event) => updateDraft({ chordProContent: event.target.value })}
                 />
               </div>
@@ -1584,6 +2021,40 @@ function App() {
 
             {(mode === 'view' || mode === 'split') && (
               <div className={`min-w-0 ${mode === 'view' || focusMode ? 'lg:col-span-2' : ''}`}>
+                {tapSyncActive && (() => {
+                  const rawLines = song.chordProContent.split(/\r?\n/)
+                  const targetLine = rawLines[tapSync.lineIndex] ?? ''
+                  return (
+                    <div className="tap-sync-bar mb-2 flex flex-wrap items-center justify-between gap-2 p-2.5 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold">
+                          時刻タップ同期中（現在時刻: {formatMediaTime(mediaDisplayTime ?? 0)}）
+                        </p>
+                        <p className="truncate opacity-90">
+                          次の記録行 #{tapSync.lineIndex + 1}: {targetLine.trim() || '(空行)'}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button type="button" className="button-primary text-xs" onClick={recordTapSyncLine}>
+                          今の位置を記録 (Space)
+                        </button>
+                        <button type="button" className="menu-button text-xs" onClick={() => stepTapSyncLine(-1)}>1行戻る</button>
+                        <button type="button" className="menu-button text-xs" onClick={() => stepTapSyncLine(1)}>スキップ</button>
+                        <button type="button" className="menu-button text-xs" onClick={toggleTapSync}>終了</button>
+                      </div>
+                    </div>
+                  )
+                })()}
+                {(song.tuning?.trim() || song.memo?.trim()) && (
+                  <div className="memo-banner mb-2 flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs">
+                    {song.tuning?.trim() && (
+                      <span className="key-guide-pill">チューニング: {song.tuning.trim()}</span>
+                    )}
+                    {song.memo?.trim() && (
+                      <span>メモ: {song.memo.trim()}</span>
+                    )}
+                  </div>
+                )}
                 {(countInSeconds !== undefined || manualScrollPaused) && (
                   <div className="mb-2 flex flex-wrap items-center gap-2">
                     {countInSeconds !== undefined && (
@@ -1600,7 +2071,7 @@ function App() {
                 )}
                 <article
                   ref={viewerRef}
-                  className={`song-viewer song-viewer-scaled overflow-y-auto p-6 leading-loose ${focusMode ? 'h-[calc(100vh-110px)]' : 'h-[70vh]'}`}
+                  className={`song-viewer song-viewer-scaled overflow-y-auto p-6 leading-loose ${twoColumnView ? 'song-viewer-two-col' : ''} ${focusMode ? 'h-[calc(100vh-110px)]' : 'h-[70vh]'}`}
                   style={{ fontSize: `${viewerFontScale}rem` }}
                 >
                   <SongLines
@@ -1608,7 +2079,7 @@ function App() {
                     displayedChord={displayedChord}
                     onSeek={seekMedia}
                     onSelectChord={selectChord}
-                    activeLineIndex={activeLineIndex}
+                    activeLineIndex={tapSyncActive ? tapSync.lineIndex : activeLineIndex}
                   />
                 </article>
               </div>
@@ -1617,7 +2088,7 @@ function App() {
 
           {rightPaneOpen && (
             <aside id="right-pane" className="media-sidebar min-w-0 p-3 md:col-start-2 min-[1100px]:col-start-auto" aria-label="動画・音源・運指">
-              <YoutubePlayer ref={youtubeRef} url={song.youtubeUrl} onTimeUpdate={updateMediaClock} />
+              <YoutubePlayer ref={youtubeRef} url={song.youtubeUrl} playbackRate={playbackRate} onTimeUpdate={updateMediaClock} />
               <div className="mt-2 mb-3">
                 {youtubeEditingSongId === song.id ? (
                   <form
@@ -1724,6 +2195,47 @@ function App() {
                       onClick={() => void clearAudio()}
                     >
                       解除
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="my-3 border-t pt-2">
+                <p className="muted-text mb-1.5 text-xs font-bold">練習ツール（再生速度・A-Bリピート）</p>
+                <div className="mb-2 flex flex-wrap items-center gap-1" role="group" aria-label="再生速度">
+                  {PLAYBACK_RATES.map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      className="voicing-button px-1.5 py-0.5 text-xs font-semibold"
+                      aria-pressed={playbackRate === rate}
+                      onClick={() => {
+                        setPlaybackRate(rate)
+                        youtubeRef.current?.setPlaybackRate(rate)
+                        if (audioRef.current) audioRef.current.playbackRate = rate
+                      }}
+                    >
+                      {rate}x
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-xs">
+                  <button type="button" className="menu-button px-2 py-1 text-xs" onClick={() => setLoopPoint('start')}>
+                    A: {formatMediaTime(activeLoop.start)}
+                  </button>
+                  <button type="button" className="menu-button px-2 py-1 text-xs" onClick={() => setLoopPoint('end')}>
+                    B: {formatMediaTime(activeLoop.end)}
+                  </button>
+                  <button
+                    type="button"
+                    className={activeLoop.enabled ? 'button-primary px-2 py-1 text-xs' : 'menu-button px-2 py-1 text-xs'}
+                    aria-pressed={activeLoop.enabled}
+                    onClick={toggleLoopEnabled}
+                  >
+                    {activeLoop.enabled ? 'ループ中' : 'リピート'}
+                  </button>
+                  {(activeLoop.start !== undefined || activeLoop.end !== undefined) && (
+                    <button type="button" className="menu-button px-2 py-1 text-xs" onClick={clearLoop}>
+                      クリア
                     </button>
                   )}
                 </div>
@@ -1842,7 +2354,52 @@ function App() {
           statusMessage={syncStatus}
         />
 
-        <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        <ShortcutsModal
+          open={shortcutsOpen}
+          pedalMode={pedalMode}
+          onChangePedalMode={handlePedalModeChange}
+          onClose={() => setShortcutsOpen(false)}
+        />
+
+        <CapoSuggestModal
+          open={capoSuggestOpen}
+          rawChords={usedRawChords}
+          originalKey={song.originalKey}
+          currentTranspose={song.currentTranspose}
+          currentCapo={song.capo}
+          onApplyCapo={(capo) => {
+            updateDraft({ capo })
+            setStatusMessage(`カポを ${capo} に設定しました`)
+          }}
+          onClose={() => setCapoSuggestOpen(false)}
+        />
+
+        {textSheetOpen && (
+          <TextSheetImportModal
+            open={textSheetOpen}
+            initialText={song.chordProContent.includes('[') ? '' : song.chordProContent}
+            onApplyToCurrent={(chordPro, chordCount) => {
+              updateDraft({ chordProContent: chordPro })
+              setStatusMessage(`テキスト譜面を変換しました（コード ${chordCount}個検出）`)
+            }}
+            onCreateNew={(payload) => void createSongFromImage(payload)}
+            onClose={() => setTextSheetOpen(false)}
+          />
+        )}
+
+        {setlistOpen && (
+          <SetlistModal
+            open={setlistOpen}
+            setlists={setlists}
+            songs={songs}
+            activeSetlistId={activeSetlistId}
+            onSaveSetlist={handleSaveSetlist}
+            onDeleteSetlist={handleDeleteSetlist}
+            onStartSetlist={handleStartSetlist}
+            onPrintSetlist={handlePrintSetlist}
+            onClose={() => setSetlistOpen(false)}
+          />
+        )}
 
         {audioClearOpen && (
           <AudioClearModal
@@ -1878,7 +2435,9 @@ function App() {
       </fieldset>
 
       {printing && (
-        <PrintSheet song={song} lines={lines} displayedChord={displayedChord} />
+        printSetlistSongs
+          ? <PrintSetlist songs={printSetlistSongs} />
+          : <PrintSheet song={song} lines={lines} displayedChord={displayedChord} />
       )}
     </main>
   )

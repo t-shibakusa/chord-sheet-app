@@ -3,14 +3,17 @@ import { extractYouTubeVideoId } from '../../core/youtube'
 
 interface Props {
   url?: string
+  playbackRate?: number
   onTimeUpdate?: (time: number, playing: boolean) => void
 }
 
 export interface YoutubePlayerHandle {
   seekAndPlay: (timestamp: number) => boolean
+  seekTo: (timestamp: number) => boolean
+  setPlaybackRate: (rate: number) => void
 }
 
-export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function YoutubePlayer({ url, onTimeUpdate }, ref) {
+export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function YoutubePlayer({ url, playbackRate = 1, onTimeUpdate }, ref) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const playingRef = useRef(false)
   const videoId = url ? extractYouTubeVideoId(url) : null
@@ -46,6 +49,15 @@ export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function You
     return () => window.removeEventListener('message', handleMessage)
   }, [videoId, onTimeUpdate])
 
+  useEffect(() => {
+    const player = iframeRef.current?.contentWindow
+    if (!videoId || !player) return
+    player.postMessage(
+      JSON.stringify({ event: 'command', func: 'setPlaybackRate', args: [playbackRate] }),
+      'https://www.youtube.com',
+    )
+  }, [videoId, playbackRate])
+
   useImperativeHandle(ref, () => ({
     seekAndPlay: (timestamp) => {
       const player = iframeRef.current?.contentWindow
@@ -61,6 +73,24 @@ export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function You
       playingRef.current = true
       onTimeUpdate?.(timestamp, true)
       return true
+    },
+    seekTo: (timestamp) => {
+      const player = iframeRef.current?.contentWindow
+      if (!videoId || !player) return false
+      player.postMessage(
+        JSON.stringify({ event: 'command', func: 'seekTo', args: [timestamp, true] }),
+        'https://www.youtube.com',
+      )
+      onTimeUpdate?.(timestamp, playingRef.current)
+      return true
+    },
+    setPlaybackRate: (rate) => {
+      const player = iframeRef.current?.contentWindow
+      if (!videoId || !player) return
+      player.postMessage(
+        JSON.stringify({ event: 'command', func: 'setPlaybackRate', args: [rate] }),
+        'https://www.youtube.com',
+      )
     },
   }), [videoId, onTimeUpdate])
 
@@ -94,6 +124,12 @@ export const YoutubePlayer = forwardRef<YoutubePlayerHandle, Props>(function You
           JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
           'https://www.youtube.com',
         )
+        if (playbackRate !== 1) {
+          player.postMessage(
+            JSON.stringify({ event: 'command', func: 'setPlaybackRate', args: [playbackRate] }),
+            'https://www.youtube.com',
+          )
+        }
       }}
     />
   )

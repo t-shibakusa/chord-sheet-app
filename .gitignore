@@ -44,6 +44,8 @@ android/app/src/main/assets/capacitor*.json
 android/app/src/main/res/xml/config.xml
 src-tauri/target/
 src-tauri/gen/schemas/
+playwright-report/
+test-results/
 
 # Editor directories and files
 .vscode/*

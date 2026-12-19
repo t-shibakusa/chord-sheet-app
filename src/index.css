@@ -638,3 +638,175 @@ button:disabled {
     min-height: 0;
   }
 }
+
+/* Two-column (spread) mode for wide screens & tablets */
+@media (min-width: 960px) {
+  .song-viewer-two-col {
+    column-count: 2;
+    column-gap: 2.25rem;
+    column-rule: 1px solid #e6d8c8;
+  }
+
+  .song-viewer-two-col .sheet-line {
+    break-inside: avoid;
+  }
+}
+
+.memo-banner {
+  border: 1px solid #e2d1be;
+  border-radius: 8px;
+  background: #fdf6ec;
+  color: #634d3e;
+}
+
+.setlist-banner {
+  border-bottom: 1px solid #d5c1ab;
+  background: #f3e4d0;
+  color: #533b2a;
+}
+
+.tap-sync-bar {
+  border: 1px solid #c99a74;
+  border-radius: 8px;
+  background: #fff3e4;
+  color: #5a3822;
+}
+
+.print-memo {
+  font-size: 10pt;
+  color: #333;
+}
+
+@media print {
+  .print-setlist-container {
+    position: static;
+  }
+
+  .print-sheet-break {
+    break-before: page;
+    page-break-before: always;
+  }
+}
+
+/* Warm low-glare dark mode for dim rooms & stages */
+.app-shell[data-theme="dark"] {
+  background: #181614;
+  color: #e9dfd5;
+}
+
+.app-shell[data-theme="dark"] .top-bar,
+.app-shell[data-theme="dark"] .app-header,
+.app-shell[data-theme="dark"] .focus-toolbar,
+.app-shell[data-theme="dark"] .song-sidebar,
+.app-shell[data-theme="dark"] .media-sidebar,
+.app-shell[data-theme="dark"] .progress-panel {
+  background: #211e1b;
+  border-color: #3a332d;
+  color: #e9dfd5;
+}
+
+.app-shell[data-theme="dark"] .settings-card,
+.app-shell[data-theme="dark"] .editor-card,
+.app-shell[data-theme="dark"] .song-viewer,
+.app-shell[data-theme="dark"] .dialog-card,
+.app-shell[data-theme="dark"] .menu-dropdown {
+  background: #26221e;
+  border-color: #3d352f;
+  color: #eee5dc;
+}
+
+.app-shell[data-theme="dark"] input:not([type="file"]),
+.app-shell[data-theme="dark"] select,
+.app-shell[data-theme="dark"] textarea,
+.app-shell[data-theme="dark"] .file-picker {
+  background: #1c1916;
+  border-color: #463d35;
+  color: #f0e8df;
+}
+
+.app-shell[data-theme="dark"] .menu-button,
+.app-shell[data-theme="dark"] .speed-control-btn,
+.app-shell[data-theme="dark"] .chord-button,
+.app-shell[data-theme="dark"] .voicing-button,
+.app-shell[data-theme="dark"] .pane-toggle {
+  background: #302a25;
+  border-color: #483f37;
+  color: #ede2d6;
+}
+
+.app-shell[data-theme="dark"] .menu-button:hover,
+.app-shell[data-theme="dark"] .chord-button:hover,
+.app-shell[data-theme="dark"] .voicing-button:hover,
+.app-shell[data-theme="dark"] .pane-toggle:hover {
+  background: #3e362f;
+}
+
+.app-shell[data-theme="dark"] .voicing-button[aria-pressed="true"] {
+  background: #b9563c;
+  border-color: #d67459;
+  color: #fff;
+}
+
+.app-shell[data-theme="dark"] .mode-segment {
+  background: #2f2924;
+  border-color: #483f37;
+}
+
+.app-shell[data-theme="dark"] .mode-segment-btn {
+  color: #d9cdc0;
+}
+
+.app-shell[data-theme="dark"] .viewer-chord {
+  color: #f49b6a;
+}
+
+.app-shell[data-theme="dark"] .viewer-chord:hover {
+  color: #ffc29c;
+}
+
+.app-shell[data-theme="dark"] .muted-text,
+.app-shell[data-theme="dark"] .analysis-bar label,
+.app-shell[data-theme="dark"] .analysis-bar > div > span {
+  color: #b4a597;
+}
+
+.app-shell[data-theme="dark"] .status-banner,
+.app-shell[data-theme="dark"] .memo-banner,
+.app-shell[data-theme="dark"] .setlist-banner,
+.app-shell[data-theme="dark"] .tap-sync-bar {
+  background: #332920;
+  border-color: #544132;
+  color: #f0dfd0;
+}
+
+.app-shell[data-theme="dark"] .key-guide-pill,
+.app-shell[data-theme="dark"] .time-badge,
+.app-shell[data-theme="dark"] .manual-pause-badge {
+  background: #3b2f26;
+  color: #f2c29b;
+}
+
+.app-shell[data-theme="dark"] .video-placeholder {
+  background: #2c2722;
+  color: #b8a89a;
+}
+
+.app-shell[data-theme="dark"] .song-viewer-two-col {
+  column-rule-color: #3d352f;
+}
+
+.app-shell[data-theme="dark"] .is-active-line {
+  background: rgb(244 155 106 / 14%);
+}
+
+.app-shell[data-theme="dark"] .library-row.is-selected {
+  background: #3a3028;
+}
+
+.app-shell[data-theme="dark"] .library-row:hover {
+  background: #302822;
+}
+
+.app-shell[data-theme="dark"] .bg-white\/60 {
+  background: rgb(255 255 255 / 6%);
+}

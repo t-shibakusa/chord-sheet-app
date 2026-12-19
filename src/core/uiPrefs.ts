@@ -59,6 +59,8 @@ export function saveCountInEnabled(enabled: boolean): void {
 }
 
 export type AnalysisChordOption = 'none' | 'audioclear'
+export type ThemeMode = 'light' | 'dark'
+export type PedalMode = 'page' | 'play'
 
 export function loadAnalysisChordModel(): AnalysisChordOption {
   return readString('chordModel', 'none') === 'audioclear' ? 'audioclear' : 'none'
@@ -66,6 +68,30 @@ export function loadAnalysisChordModel(): AnalysisChordOption {
 
 export function saveAnalysisChordModel(model: AnalysisChordOption): void {
   writeString('chordModel', model)
+}
+
+export function loadThemeMode(): ThemeMode {
+  return readString('theme', 'light') === 'dark' ? 'dark' : 'light'
+}
+
+export function saveThemeMode(theme: ThemeMode): void {
+  writeString('theme', theme)
+}
+
+export function loadTwoColumnView(): boolean {
+  return readString('twoColumn', 'false') === 'true'
+}
+
+export function saveTwoColumnView(enabled: boolean): void {
+  writeString('twoColumn', String(enabled))
+}
+
+export function loadPedalMode(): PedalMode {
+  return readString('pedalMode', 'page') === 'play' ? 'play' : 'page'
+}
+
+export function savePedalMode(mode: PedalMode): void {
+  writeString('pedalMode', mode)
 }
 
 export function describeKeyGuide(originalKey: string, transpose: number, capo: number): string {

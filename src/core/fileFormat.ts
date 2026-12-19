@@ -15,6 +15,8 @@ export function serializeSong(song: Song): string {
     `{key: ${song.originalKey}}`,
     `{tempo: ${song.bpm}}`,
     song.capo > 0 ? `{capo: ${song.capo}}` : undefined,
+    song.tuning?.trim() ? `{tuning: ${song.tuning.trim()}}` : undefined,
+    song.memo?.trim() ? `{memo: ${song.memo.trim().replace(/\r?\n/g, ' / ')}}` : undefined,
   ].filter((line): line is string => Boolean(line))
 
   return `${metadata.join('\n')}\n\n${song.chordProContent.trim()}\n`
@@ -26,7 +28,7 @@ export function parseImportedSong(text: string, existing: Song): Song {
   const contentLines: string[] = []
 
   for (const line of lines) {
-    const match = line.match(/^\{(title|artist|key|tempo|capo):\s*(.*?)\}\s*$/i)
+    const match = line.match(/^\{(title|artist|key|tempo|capo|tuning|memo):\s*(.*?)\}\s*$/i)
     if (match) {
       const [, key, value] = match
       switch (key.toLowerCase()) {
@@ -43,7 +45,13 @@ export function parseImportedSong(text: string, existing: Song): Song {
           patch.bpm = Number(value) || existing.bpm
           break
         case 'capo':
-          patch.capo = Math.min(7, Math.max(0, Number(value) || 0))
+          patch.capo = Math.min(9, Math.max(0, Number(value) || 0))
+          break
+        case 'tuning':
+          patch.tuning = value
+          break
+        case 'memo':
+          patch.memo = value
           break
       }
     } else {

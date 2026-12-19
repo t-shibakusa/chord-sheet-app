@@ -53,6 +53,8 @@ export function hasUnsavedSongChanges(song: Song, saved: Song | undefined, multi
     song.capo !== saved.capo ||
     song.bpm !== saved.bpm ||
     multiplier !== saved.scrollSpeedMultiplier ||
+    (song.tuning ?? '') !== (saved.tuning ?? '') ||
+    (song.memo ?? '') !== (saved.memo ?? '') ||
     song.chordProContent !== saved.chordProContent ||
     !areVoicingsEqual(song.preferredChordVoicings, saved.preferredChordVoicings)
 }

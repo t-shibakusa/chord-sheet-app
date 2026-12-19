@@ -1,52 +1,50 @@
 # 弾き語り譜面アプリ
 
-ChordPro形式の譜面編集・表示・トランスポーズ・運指図・自動スクロール・音声／画像解析・ローカル保存に対応するデスクトップ（Tauri v2）／Web／モバイル（Capacitor Android）アプリです。
+ChordPro形式の譜面編集・表示・トランスポーズ・カポ提案・運指図・自動スクロール・音声／画像解析・セットリスト・ローカル保存に対応するデスクトップ（Tauri v2）／Web／モバイル（Capacitor Android）アプリです。
 
 ## 現在の開発状況
 
-**Phase 3: Python解析パイプライン・運用安定化フェーズ**
+**Phase 3 完了・練習／本番機能および E2E テスト整備済み**
 
-- Phase 1（ChordPro編集・表示・移調・カポ・運指図・ローカル保存・バックアップ・削除／ゴミ箱復元・印刷）は主要機能実装済み。
-- Phase 2（`{time:}` 連動スクロール・BPMスクロール・手動スクロール一時停止・Wake Lock 自動再取得・YouTube／音源再生連動）実装済み。
-- Phase 3（FastAPI 解析サーバー・YouTube／ローカル音声解析・単独の画像コード／歌詞OCR解析・APIトークン認証・キャンセル時プロセス即停止）実装済み。実機受入テスト・Androidメモリ対策が今後の検証項目です。
+- **Phase 1**: ChordPro編集・表示・移調・カポ（0〜9）・カポ自動提案・運指図・曲メモ／チューニング・テキスト譜面一括変換・ローカル保存・変更履歴・ゴミ箱・バックアップ・単曲／セットリスト印刷 実装済み。
+- **Phase 2**: `{time:}` 連動スクロール・時刻タップ同期・BPMスクロール・再生速度変更・A-B区間リピート・メトロノーム（Web Audio API）・3秒カウントイン・手動スクロール一時停止・Wake Lock 自動再取得・YouTube／音源の右ペイン設定／解除・演奏モード・2段組表示・ダークモード・Bluetooth フットペダル対応 実装済み。
+- **Phase 3**: FastAPI 解析サーバー・YouTube（`yt-dlp`＋`yt-dlp-ejs`＋Node.jsランタイム自動検出）／ローカル音声解析・AudioClear Chord Finder API 連携・複数画像ファイル対応＆連続 `Ctrl+V` 貼り付け OCR・アイドル時 Whisper モデル自動解放＆CPUスレッド制御・APIトークン認証・キャンセル時プロセス即停止 実装済み。
+- **品質保証**: `oxlint`・Vitest 単体テスト（29 ファイル / 143 テスト）・Python 単体テスト（30 テスト）・Playwright 実ブラウザ E2E テスト（`npm run test:e2e`）・ErrorBoundary によるクラッシュ保護を整備済み。
 
 ## 主な実装済み機能
 
-- **環境・基盤**: React 18 + TypeScript + Vite / Tailwind CSS / Zustand（編集中ドラフト・保存状態・ゴミ箱を一元管理）/ Dexie.js（IndexedDB）/ Tauri v2 / Capacitor Android
-- **ChordProパーサー・表示**:
-  - コード・歌詞・コメント・タイムタグ（`{time: 秒}`）・複数／行中ルビ（`{ruby: 漢字|ふりがな}`）・反復記号（`|:` / `:|`）・小節線（`|`）・シンコペーション（`>[C]`）・`[N.C.]`・未知メタディレクティブの安全な非表示処理
-  - 単独行の `[F]` や `[N.C.]` はコードとして表示。`[A]` のようなコード名と重なる見出しは `{comment: A}` と入力
-- **移調・カポ・運指図・コードパレット**:
-  - 12半音トランスポーズ、カポ（0〜7）、BPM（30〜300）
-  - 16種類のコードクオリティ（メジャー、`m`、`7`、`maj7`、`m7`、`m7-5`、`sus4`、`7sus4`、`add9`、`6`、`m6`、`sus2`、`dim`、`dim7`、`aug`、`mMaj7`）× 全12ルートをコードパレットおよび運指辞書（SVGuitar・ローコード／5弦・6弦ルート切替）で網羅
-  - 分数コード（オンコード）入力および主要39種の運指図（同音異名対応）
-- **自動保存・終了時保護・変更履歴・ゴミ箱**:
-  - 自動保存の ON / OFF 切替（設定バーで切替可能、未保存インジケーター表示）
-  - 自動保存 ON 時は入力停止10秒／最大60秒間隔で保存。印刷用DOMは印刷時のみ生成し、入力負荷を抑制
-  - 終了時保護：Tauriデスクトップ版は `onCloseRequested` で未保存ドラフトを保存してから終了（ウィンドウ位置・サイズも復元）。ブラウザ版は `beforeunload` で未保存警告を表示
-  - 変更履歴（各譜面最新30件、ローカル端末のみ保存）と復元
-  - 論理削除した譜面を「ゴミ箱」から復元、または履歴・フォルダ・音源紐付けを含めて完全削除
-- **ライブラリ管理・バックアップ・印刷**:
-  - フォルダ階層・並び替え（ドラッグ＆ドロップ／メニュー）・曲名／アーティスト検索
-  - `.cho` / `.txt` の単曲インポート・エクスポート、クリップボードコピー
-  - JSONによるDB全体のバックアップ（追加／置き換え復元）
-  - 印刷出力（キー・移調・カポ・BPMと使用コードの運指図を印刷時のみ展開）
-- **再生・自動スクロール・Wake Lock**:
-  - YouTube埋め込みプレイヤーおよびローカル音源再生（Windowsデスクトップ版は譜面ごとの音源パスを記憶）
-  - `{time:}` 付きの譜面では、ローカル音源・YouTubeの再生時刻または自動スクロールの仮想クロックに連動して現在行をハイライト＆スムーズ追従。`{time:}` のない譜面は BPM×速度倍率でスクロール
-  - スクロール速度倍率（`0.5x〜3.0x`）は設定バーの `−` / `＋` ボタンおよび上下キーで変更可能
-  - タブ復帰（`visibilitychange`）時の Wake Lock 自動再取得
-- **音声・YouTube解析 & 単独の画像コード／歌詞解析**:
-  - FastAPI解析サーバーによる YouTube（`yt-dlp`）およびローカル音声・動画解析（`faster-whisper` smallモデルによる歌詞＋`librosa`によるBPM・キー推定。コード自動推定は精度上の理由で画面既定を `none` とし、API側の `simple`/`btc` 実装・キャッシュは保持）
-  - **単独「画像からコード・歌詞解析」**（ヘッダー「画像から譜面作成」または「ファイル」→「画像から譜面作成…」）：Windows日本語OCR（行・単語座標付き）で画像からコード行＋歌詞行を自動判定して ChordPro 形式へ変換し、コードが無ければ歌詞のみで新規譜面を作成（ドラッグ＆ドロップ・貼り付け対応、PNG/JPEG/BMP/GIF/TIFF・10MB以下）
-  - 音声・YouTube解析前の歌詞画像指定＋音声時刻照合にも対応
-  - キャンセル時は `ffmpeg` / `crispasr` サブプロセス、`yt-dlp`、`faster-whisper` の処理ループを即停止。Whisperモデルはメモリにキャッシュ再利用し、完了ジョブはTTLで自動掃除
-- **ローカルWi-Fi同期**:
-  - 削除状態（論理削除トゥームストーン）を含めて送受信
-  - リビジョン・更新日時・別端末競合のルールを画面表示し、検出された競合を「ローカル版を採用 / リモート版を採用」で個別解決可能
-- **セキュリティ**:
-  - Windows同梱版ではTauri起動ごとにランダムなAPIトークンを生成して解析サーバーへ渡し、`X-Chord-Sheet-Token` ヘッダで検証（開発サーバーでも `CHORD_SHEET_API_TOKEN` で有効化可能）
-  - `src-tauri/tauri.conf.json` に YouTube埋め込み・ローカルAPI・asset再生に必要な範囲の CSP を設定
+- **環境・基盤**: React 18 + TypeScript + Vite / Tailwind CSS / Zustand（編集中ドラフト・保存状態・ゴミ箱を一元管理）/ Dexie.js（IndexedDB v4: songs / library / history / setlists / songAudio）/ Tauri v2 / Capacitor Android
+- **ChordProパーサー・編集支援**:
+  - コード・歌詞・コメント・行頭タイムタグ（`{time: 秒}`）・複数／行中ルビ（`{ruby: 漢字|ふりがな}`）・反復記号（`|:` / `:|`）・小節線（`|`）・シンコペーション（`>[C]`）・`[N.C.]`・未知ディレクティブの安全な非表示処理
+  - `Alt + ← / →` でカーソル付近の `[コード]` を 1 文字ずつ左右移動、選択文字へのワンクリック「ルビ」挿入
+  - **テキスト譜面を ChordPro 変換**: 「上にコード行・下に歌詞行」の貼り付けテキストをワンクリックで `[C]歌詞[G]歌詞` 形式へ変換
+  - **コード側の時刻タグ整理**: 既存譜面内の冗長なコード側 `{time:}` を 1 クリックで行頭時刻のみへ整理
+  - 曲ごとの **チューニング**（レギュラー / 半音下げ / Drop D / DADGAD 等）および **演奏メモ**（ビューア・印刷・`.cho`/`.txt` 入出力対応）
+- **移調・カポ提案・運指図・コードパレット**:
+  - 12半音トランスポーズ、カポ（0〜9）、BPM（30〜300）、実音／押さえ方キーガイド表示
+  - **おすすめカポ提案（かんたんコード化）**: 曲内のコードからバレーコードが最少になるカポ位置を自動ランキング・ワンクリック適用
+  - 16種類のコードクオリティ（`maj7`・`sus2`・`dim`・`dim7`・`aug`・`mMaj7` を含む）× 全12ルート＋主要39種の分数コードをパレット・SVGuitar 運指図で網羅
+- **練習・演奏・セットリスト**:
+  - **右ペインでの YouTube URL／音声ファイルのあと付け設定・変更・解除**（Web / Tauri 両対応）
+  - **再生速度変更**（`0.5x / 0.75x / 0.9x / 1x / 1.25x`）および **A-B 区間リピート**（ローカル音源・YouTube 両対応）
+  - **軽量メトロノーム**（Web Audio API・BPM リアルタイム連動・3秒カウントイン音付き）
+  - **時刻タップ同期**: 音源を再生しながら Space / ボタンで行ごとに `{time:}` を打刻可能
+  - **演奏モード（フォーカス表示）**・**2段組（見開き）表示**・**ダークモード**・文字サイズ（`A- / A+`）・フォント切替（ゴシック / 等幅 / 手書き風）
+  - **セットリスト機能**: 複数セットリストの作成・曲順並び替え・演奏モードでの曲送り（`[` / `]`・`Shift + PgUp/PgDn`）・セットリストまとめて印刷
+  - **Bluetooth フットペダル対応**: `PageDown / PageUp` を「半画面ページ送り」または「自動スクロール開始/停止」に切替可能
+- **自動保存・終了時保護・変更履歴・ゴミ箱・同期**:
+  - 自動保存 ON/OFF 切替、Tauri 終了時自動保存（`onCloseRequested`）、ブラウザ `beforeunload` 保護
+  - 変更履歴（各曲30件）・ゴミ箱（復元／完全削除）・JSON 全体バックアップ／復元
+  - ローカル Wi-Fi 同期（論理削除トゥームストーン伝播・競合の個別解決 UI）
+- **音声・YouTube解析 & 複数画像 OCR**:
+  - FastAPI 解析サーバーによる YouTube（`yt-dlp` + `yt-dlp-ejs` + Node.js JS ランタイム自動検出）およびローカル音声・動画解析（`faster-whisper` small + `librosa`）
+  - **AudioClear Chord Finder API 連携**（`/v1/chord-finder`・MusicXML 4.0 解析・残高確認・API キーはブラウザローカルまたは環境変数 `AUDIOCLEAR_API_KEY` に保持）
+  - 工程ごとの細かい進捗％・ステータス表示、および別コードモデル間の歌詞キャッシュ再利用
+  - **複数画像対応 OCR**（単独「画像からコード・歌詞解析」および解析時「歌詞画像を使う」の両対応）：複数選択・ドロップ・解析中でも止めない連続 `Ctrl+V` 貼り付け、1枚目からの順次結合、サムネイル一覧でのワンクリック解除・並べ替え・再試行
+  - アイドル時の Whisper モデル自動解放（`CHORD_SHEET_WHISPER_IDLE_SECONDS`、既定 600 秒）と CPU スレッド制限（`CHORD_SHEET_CPU_THREADS`）
+- **セキュリティ・安定性**:
+  - Windows 同梱版では起動ごとのランダム API トークンを `X-Chord-Sheet-Token` で検証（開発時も `CHORD_SHEET_API_TOKEN` で有効化可能）
+  - `index.html` の日本語指定＆自動翻訳抑止（`lang="ja" translate="no"`）と `ErrorBoundary` によるクラッシュ保護
 
 ## プロジェクト構成
 
@@ -55,61 +53,77 @@ src/
   core/
     analysisSong.ts / .test.ts    # 解析結果→譜面生成・未保存差分判定
     autoSave.ts / .test.ts        # 自動保存ディレイ・履歴作成条件
+    capoSuggest.ts / .test.ts     # バレーコード判定・おすすめカポ提案
     chordDict.ts / .test.ts       # 16クオリティ×12ルート＋分数コード39種の運指辞書
     deviceId.ts                   # 端末IDの生成・永続化
-    editor.ts / .test.ts          # コメント挿入ヘルパー
-    fileFormat.ts / .test.ts      # .cho/.txt 入出力
+    editor.ts / .test.ts          # コメント／ルビ挿入・コード左右移動・時刻タップ打刻
+    fileFormat.ts / .test.ts      # .cho/.txt 入出力（tuning / memo 含む）
     library.ts / .test.ts         # フォルダ階層・並び順管理
+    mediaLoop.ts / .test.ts       # 再生速度・A-B区間リピート判定
     mediaPlayback.ts / .test.ts   # 音源シーク再生
-    ocrSheet.ts / .test.ts        # 画像OCR結果のコード／歌詞自動判定・ChordPro変換
-    parser.ts / .test.ts          # ChordProパーサー（ルビ・反復・小節線・N.C.対応）
+    multiImageOcr.ts / .test.ts   # 複数画像検証・クリップボード抽出・順次結合
+    ocrSheet.ts / .test.ts        # 画像／テキスト譜面のコード判定・ChordPro変換
+    parser.ts / .test.ts          # ChordProパーサー・コード側時刻タグ整理
     scrollEngine.ts / .test.ts    # BPMスクロール＆{time:}連動スクロール計算
+    setlist.ts / .test.ts         # セットリスト操作・曲送り
     songBackup.ts / .test.ts      # JSONバックアップ検証・複製
     syncMerge.ts / .test.ts       # 削除伝播・競合検出付き同期マージ
     transpose.ts / .test.ts       # 12半音移調
-    youtube.ts / .test.ts         # YouTube URL解析
+    uiPrefs.ts / .test.ts         # テーマ・2段組・ペダル・フォント等のUI設定永続化
+    youtube.ts / .test.ts         # YouTube URL／動画ID解析
   components/
     Diagram/ChordDiagram.tsx      # SVGuitar運指図
     Sync/SyncModal.tsx            # ローカルWi-Fi同期・競合解決モーダル
     YoutubePlayer/YoutubePlayer.tsx
+    AudioClearModal.tsx           # AudioClear APIキー設定・残高確認モーダル
     BackupRestoreModal.tsx        # DB復元モーダル
+    CapoSuggestModal.tsx          # おすすめカポ提案モーダル
+    ErrorBoundary.tsx             # ランタイムエラー保護UI
     HistoryModal.tsx              # 変更履歴モーダル
-    ImageSheetModal.tsx           # 単独の画像コード／歌詞解析モーダル
+    ImageSheetModal.tsx           # 複数画像対応 コード／歌詞解析モーダル
     LibrarySidebar.tsx            # フォルダ・検索・ゴミ箱付きサイドバー
-    LyricsImageModal.tsx          # 音声解析用 歌詞画像指定モーダル
-    PrintSheet.tsx                # 印刷時のみ描画する譜面＆運指図ビュー
+    LyricsImageModal.tsx          # 複数画像対応 歌詞画像指定モーダル
+    PrintSheet.tsx                # 単曲／セットリスト一括印刷ビュー
+    SetlistModal.tsx              # セットリスト管理・演奏開始・まとめ印刷モーダル
+    ShortcutsModal.tsx            # ショートカット一覧・フットペダル設定モーダル
     SongLines.tsx / .test.tsx     # 譜面ビューア・印刷行レンダラー
+    TextSheetImportModal.tsx      # テキスト譜面→ChordPro変換モーダル
     TrashModal.tsx                # ゴミ箱（復元・完全削除）モーダル
     WindowControls.tsx            # Tauriカスタムウィンドウボタン
-  db/songDb.ts                    # Dexie IndexedDB（songs / library / history / songAudio）
+  db/songDb.ts                    # Dexie IndexedDB（songs / library / history / setlists / songAudio）
   hooks/
     useAutoScroll.ts              # {time:}連動・BPM自動スクロール・Wake Lock再取得
     useCloseSave.ts               # Tauri終了時保存＆ブラウザbeforeunload保護
-    useKeyboardShortcuts.ts       # ショートカットキー
+    useKeyboardShortcuts.ts       # ショートカット・フットペダル・タップ同期キー制御
   services/
-    analysisApi.ts / .test.ts     # 解析APIクライアント（トークン認証・OCR対応）
+    analysisApi.ts / .test.ts     # 解析APIクライアント（トークン認証・AudioClear・OCR対応）
     localAudio.ts / .test.ts      # ローカル音源読み込み
-    syncApi.ts                    # 同期HTTPクライアント（URL検証・タイムアウト付き）
+    metronome.ts / .test.ts       # Web Audio API 軽量メトロノーム
+    syncApi.ts                    # 同期HTTPクライアント
   store/
     usePlayerStore.ts / .test.ts  # 再生状態・スクロール倍率ストア
     useSongStore.ts / .test.ts    # 譜面一覧・編集中ドラフト・ゴミ箱・保存キュー一元管理
-  types/
-    api.ts, song.ts
-  App.tsx
-src-tauri/
-  tauri.conf.json
-  capabilities/default.json
-  src/lib.rs
+e2e/
+  app.spec.ts                     # Playwright 実ブラウザ E2E テスト
 backend/
-  main.py                         # FastAPI解析サーバー（キャンセル停止・モデル再利用・OCR・トークン認証）
+  main.py                         # FastAPI解析サーバー（キャンセル停止・アイドル解放・OCR・トークン認証）
+  audioclear.py                   # AudioClear Chord Finder API クライアント＆MusicXMLパーサー
   server.py                       # Windows同梱版エントリポイント
   ocr.ps1                         # Windows日本語OCR（行・単語座標付きJSON出力）
   prepare-bundle.ps1              # Windows配布バンドル作成スクリプト
   test_analysis.py                # Python単体テスト
+src-tauri/                        # Tauri v2 デスクトップアプリ
 android/                          # Capacitor Androidプロジェクト
 ```
 
 ## 開発・テスト手順
+
+### 前提ツール
+- **Node.js**（フロントエンド開発および `yt-dlp` の YouTube JS チャレンジ実行にも使用）
+- **Python 3.12+**（`pip install -r backend/requirements.txt`）
+- **FFmpeg**（YouTube／音声ファイルの 16kHz WAV 変換に使用）
+
+### フロントエンド（lint・単体テスト・ビルド・開発サーバー）
 
 ```powershell
 cd "c:\devs\chord-sheet-app"
@@ -119,44 +133,45 @@ npm run build
 npm run dev -- --host 127.0.0.1
 ```
 
-Python解析サーバーの単体テストおよび起動:
+### 実ブラウザ E2E テスト（Playwright）
+
+```powershell
+npm run test:e2e
+```
+
+### Python 解析サーバー（単体テスト・起動）
 
 ```powershell
 python -m unittest backend.test_analysis -v
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-開発サーバーでもローカルAPI認証を有効にする場合は、任意のトークンを環境変数に設定します:
+利用可能な環境変数（任意）:
+- `AUDIOCLEAR_API_KEY`: AudioClear Chord Finder の API キー（画面の「AudioClear設定」からも設定可能）
+- `CHORD_SHEET_API_TOKEN`: ローカル解析 API 認証トークン
+- `CHORD_SHEET_CPU_THREADS`: Whisper 推論時の CPU スレッド上限（未指定時はコア数の半分、最大 4）
+- `CHORD_SHEET_WHISPER_IDLE_SECONDS`: Whisper モデル自動解放までのアイドル秒数（既定 `600`）
+
+### Tauri / Android ビルド
 
 ```powershell
-$env:CHORD_SHEET_API_TOKEN="<任意のランダム文字列>"
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-Tauriデバッグビルド／Windowsインストーラー（NSIS）ビルド:
-
-```powershell
+# Windows デスクトップ版インストーラー（NSIS）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\backend\prepare-bundle.ps1
 npm run tauri:build
-```
 
-Android APKビルド（Java 21 + Android SDK が必要）:
-
-```powershell
+# Android APK（Java 21 + Android SDK が必要）
 npx cap sync android
 .\android\gradlew.bat -p .\android assembleDebug
 ```
 
 ## 残タスク・実機検証項目
 
-- [ ] Node.js / Python / Rust 環境での全テスト・ビルド実行確認（`npm run lint`, `npm test`, `npm run build`, `python -m unittest backend.test_analysis -v`, `cargo check`）
-- [ ] Windowsデスクトップ実機確認（終了時自動保存、単独画像コード／歌詞OCR、ゴミ箱復元、解析キャンセル即停止）
-- [ ] Androidエミュレーター／実機でのWebViewメモリ対策・クラッシュ検証
-- [ ] ローカルWi-Fi同期サーバーとの実運用テスト（競合解決・削除伝播の実機確認）
-- [ ] ダークモード対応（必要に応じて）
+- [x] Node.js / Python 環境での全単体テスト・ビルド・Playwright 実ブラウザ E2E テスト通過
+- [ ] Tauri デスクトップ実機ビルド（`cargo check` / `npm run tauri:build`）および終了時自動保存の確認
+- [ ] Android エミュレーター／実機での WebView メモリ対策・クラッシュ検証
+- [ ] ローカル Wi-Fi 同期サーバーとの実運用テスト（競合解決・削除伝播の実機確認）
 
 ## 既知の制約
 
-- 画像OCR（`/api/ocr`・`/api/ocr-sheet`）は Windows の日本語OCR（WinRT）を使用するため、Windows解析サーバーで利用できます。
-- BTCコード推定を利用する場合は、[CrispASR](https://github.com/CrispStrobe/CrispASR) および [BTC GGUFモデル](https://huggingface.co/cstr/btc-chords-GGUF)（**CC BY-NC-SA 4.0**）のライセンスを確認のうえ `backend\btc-runtime` に手動配置してください。
-- 開発用の Capacitor CLI が依存する `tar` にセキュリティ警告が残っているため、信頼できないアーカイブをビルド処理に渡さないでください。
+- 画像 OCR（`/api/ocr`・`/api/ocr-sheet`）は Windows の日本語 OCR（WinRT）を使用するため、Windows 解析サーバーで利用できます。
+- Web ブラウザ版でのローカル音声ファイル選択はブラウザのセキュリティ制約によりセッション内のみ有効です（譜面ごとのファイルパス記憶は Tauri デスクトップ版で対応）。

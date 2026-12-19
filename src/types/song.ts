@@ -8,6 +8,8 @@ export interface Song {
   capo: number
   bpm: number
   scrollSpeedMultiplier: number
+  tuning?: string
+  memo?: string
   chordProContent: string
   preferredChordVoicings?: Record<string, number>
   revision: number

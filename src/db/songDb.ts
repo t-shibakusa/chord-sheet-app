@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie'
 import type { Song } from '../types/song'
 import type { LibraryEntry } from '../core/library'
+import type { Setlist } from '../core/setlist'
 
 export interface SongHistory {
   id: string
@@ -13,6 +14,7 @@ class SongDatabase extends Dexie {
   songs!: Table<Song, string>
   library!: Table<LibraryEntry, string>
   history!: Table<SongHistory, string>
+  setlists!: Table<Setlist, string>
 
   constructor() {
     super('chord-sheet-db')
@@ -27,6 +29,12 @@ class SongDatabase extends Dexie {
       songs: 'id, title, artist, updatedAt, revision, deletedAt',
       library: 'id, parentId',
       history: 'id, [songId+savedAt], songId',
+    })
+    this.version(4).stores({
+      songs: 'id, title, artist, updatedAt, revision, deletedAt',
+      library: 'id, parentId',
+      history: 'id, [songId+savedAt], songId',
+      setlists: 'id, name, updatedAt',
     })
   }
 }
