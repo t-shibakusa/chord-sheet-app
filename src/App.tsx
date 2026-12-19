@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { compactEstimatedChordLines, parseChordPro } from './core/parser'
+import { compactEstimatedChordLines, hasInlineTimeTags, parseChordPro, stripInlineTimeTags } from './core/parser'
+import { extractYouTubeVideoId } from './core/youtube'
 import { seekAudio } from './core/mediaPlayback'
 import { transposeChord } from './core/transpose'
 import { CHORD_GROUPS, getChordVoicings, ROOTS } from './core/chordDict'
@@ -175,6 +176,8 @@ function App() {
   const [openChordGroup, setOpenChordGroup] = useState<string>()
   const [chordBass, setChordBass] = useState('')
   const [rightPaneOpen, setRightPaneOpen] = useState(true)
+  const [youtubeEditingSongId, setYoutubeEditingSongId] = useState<string | null>(null)
+  const [youtubeUrlInput, setYoutubeUrlInput] = useState('')
   const [history, setHistory] = useState<SongHistory[]>()
   const [historyRestoring, setHistoryRestoring] = useState(false)
   const [trashOpen, setTrashOpen] = useState(false)
@@ -340,6 +343,55 @@ function App() {
     }
   }
 
+  const clearAudio = async () => {
+    const songId = song.id
+    ++audioSelectionRef.current
+    audioRef.current?.pause()
+    setAudioSource(undefined)
+    setAudioMissing(false)
+    mediaClockRef.current = null
+    setActiveLineIndex(undefined)
+    if (supportsRememberedAudio()) {
+      try {
+        await audioDb.songAudio.delete(songId)
+      } catch {
+        // Ignore cleanup failure for local DB entry
+      }
+    }
+    setStatusMessage('音声ファイルを解除しました')
+  }
+
+  const openYoutubeEditor = () => {
+    setYoutubeUrlInput(song.youtubeUrl ?? '')
+    setYoutubeEditingSongId(song.id)
+  }
+
+  const applyYoutubeUrl = () => {
+    const trimmed = youtubeUrlInput.trim()
+    if (!trimmed) {
+      clearYoutubeUrl()
+      return
+    }
+    if (!extractYouTubeVideoId(trimmed)) {
+      setStatusMessage('有効な YouTube URL または 11文字の動画ID を入力してください')
+      return
+    }
+    mediaClockRef.current = null
+    setActiveLineIndex(undefined)
+    updateDraft({ youtubeUrl: trimmed })
+    setYoutubeEditingSongId(null)
+    setStatusMessage('YouTube URLを設定しました')
+  }
+
+  const clearYoutubeUrl = () => {
+    mediaClockRef.current = null
+    setActiveLineIndex(undefined)
+    updateDraft({ youtubeUrl: '' })
+    setYoutubeEditingSongId(null)
+    setYoutubeUrlInput('')
+    setStatusMessage('YouTube URLを解除しました')
+  }
+
   const activeJobId = analysisJob && ['queued', 'running'].includes(analysisJob.status) ? analysisJob.id : undefined
 
   useEffect(() => {
@@ -389,6 +441,7 @@ function App() {
   }, [activeJobId, saveAnalysisAndOpen])
 
   const compactedContent = useMemo(() => compactEstimatedChordLines(song.chordProContent), [song.chordProContent])
+  const hasInlineTime = useMemo(() => hasInlineTimeTags(song.chordProContent), [song.chordProContent])
   const lines = useMemo(() => parseChordPro(compactedContent), [compactedContent])
   const timedAnchors = useMemo(() => extractTimedAnchors(lines), [lines])
 
@@ -1016,7 +1069,11 @@ function App() {
                 const file = event.target.files?.[0]
                 if (file) {
                   ++audioSelectionRef.current
+                  mediaClockRef.current = null
+                  setActiveLineIndex(undefined)
+                  setAudioMissing(false)
                   setAudioSource({ kind: 'file', file, name: file.name })
+                  setStatusMessage('音声ファイルを設定しました')
                 }
                 event.target.value = ''
               }}
@@ -1208,7 +1265,7 @@ function App() {
         {statusMessage && (
           <div role="status" className="status-banner flex items-start justify-between gap-3 px-4 py-2 text-sm">
             <div className="min-w-0 flex-1">
-              {statusMessage}
+              <span>{statusMessage}</span>
               {statusMessage === YTDLP_UPDATED_MESSAGE && ytdlpOutput && (
                 <details className="mt-1">
                   <summary>詳細ログ</summary>
@@ -1233,7 +1290,7 @@ function App() {
             <div className="progress-panel px-4 py-2">
               <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                 <span>
-                  解析中: {pct}%{analysisJob.stage ? `（${analysisJob.stage}）` : ''}
+                  {`解析中: ${pct}%${analysisJob.stage ? `（${analysisJob.stage}）` : ''}`}
                 </span>
                 <button
                   className="rounded border px-2 py-1 text-xs"
@@ -1495,10 +1552,26 @@ function App() {
                     </div>
                   )}
                 </div>
-                {compactedContent !== song.chordProContent && (
-                  <button type="button" className="button-primary mb-3" onClick={() => updateDraft({ chordProContent: compactedContent })}>
-                    推定コードを横にまとめる
-                  </button>
+                {(compactedContent !== song.chordProContent || hasInlineTime) && (
+                  <div className="mb-3 flex flex-wrap gap-2">
+                    {compactedContent !== song.chordProContent && (
+                      <button type="button" className="button-primary" onClick={() => updateDraft({ chordProContent: compactedContent })}>
+                        推定コードを横にまとめる
+                      </button>
+                    )}
+                    {hasInlineTime && (
+                      <button
+                        type="button"
+                        className="menu-button"
+                        onClick={() => {
+                          updateDraft({ chordProContent: stripInlineTimeTags(song.chordProContent) })
+                          setStatusMessage('コード側の時刻タグを整理しました（行頭の時刻は保持しています）')
+                        }}
+                      >
+                        コードの時刻タグを整理
+                      </button>
+                    )}
+                  </div>
                 )}
                 <textarea
                   ref={textareaRef}
@@ -1545,30 +1618,115 @@ function App() {
           {rightPaneOpen && (
             <aside id="right-pane" className="media-sidebar min-w-0 p-3 md:col-start-2 min-[1100px]:col-start-auto" aria-label="動画・音源・運指">
               <YoutubePlayer ref={youtubeRef} url={song.youtubeUrl} onTimeUpdate={updateMediaClock} />
-              <div className="my-3">
+              <div className="mt-2 mb-3">
+                {youtubeEditingSongId === song.id ? (
+                  <form
+                    className="space-y-1.5"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      applyYoutubeUrl()
+                    }}
+                  >
+                    <input
+                      type="text"
+                      aria-label="YouTube URL"
+                      className="w-full rounded border px-2 py-1.5 text-xs"
+                      placeholder="https://youtube.com/watch?v=..."
+                      value={youtubeUrlInput}
+                      autoFocus
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          setYoutubeEditingSongId(null)
+                        }
+                      }}
+                      onChange={(event) => setYoutubeUrlInput(event.target.value)}
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button type="submit" className="menu-button text-xs font-bold">設定</button>
+                      <button
+                        type="button"
+                        className="menu-button text-xs"
+                        onClick={() => setYoutubeEditingSongId(null)}
+                      >
+                        キャンセル
+                      </button>
+                      {song.youtubeUrl && (
+                        <button
+                          type="button"
+                          className="menu-button ml-auto text-xs text-red-700"
+                          onClick={clearYoutubeUrl}
+                        >
+                          解除
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" className="menu-button text-xs" onClick={openYoutubeEditor}>
+                      {song.youtubeUrl ? 'YouTube URL変更' : 'YouTube URLを設定'}
+                    </button>
+                    {song.youtubeUrl && (
+                      <button
+                        type="button"
+                        className="menu-button text-xs text-red-700"
+                        onClick={clearYoutubeUrl}
+                      >
+                        解除
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="my-3 border-t pt-2">
                 <p className="mb-1 text-sm font-medium">音源再生</p>
                 {audioUrl ? (
-                  <audio
-                    ref={audioRef}
-                    className="w-full"
-                    controls
-                    src={audioUrl}
-                    onPlay={(event) => updateMediaClock(event.currentTarget.currentTime, true)}
-                    onPause={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
-                    onEnded={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
-                    onTimeUpdate={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
-                    onSeeked={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
-                    onError={() => {
-                      if (audioSource?.kind === 'path') setAudioMissing(true)
-                      setStatusMessage('音源を再生できません。ファイルの場所と形式を確認してください')
-                    }}
-                  />
+                  <>
+                    {audioSource?.name && (
+                      <p className="muted-text mb-1 truncate text-xs" title={audioSource.name}>
+                        {audioSource.name}
+                      </p>
+                    )}
+                    <audio
+                      ref={audioRef}
+                      className="w-full"
+                      controls
+                      src={audioUrl}
+                      onPlay={(event) => updateMediaClock(event.currentTarget.currentTime, true)}
+                      onPause={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
+                      onEnded={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
+                      onTimeUpdate={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
+                      onSeeked={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
+                      onError={() => {
+                        if (audioSource?.kind === 'path') setAudioMissing(true)
+                        setStatusMessage('音源を再生できません。ファイルの場所と形式を確認してください')
+                      }}
+                    />
+                  </>
                 ) : <p className="muted-text text-sm">音声ファイルを選択してください</p>}
-                {supportsRememberedAudio() && (
-                  <button type="button" className="menu-button mt-2" onClick={() => void chooseAudio(true)}>
-                    {audioMissing ? '音源を再設定' : 'この譜面の音源を設定'}
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="menu-button text-xs"
+                    onClick={() => void chooseAudio(supportsRememberedAudio())}
+                  >
+                    {audioMissing
+                      ? '音源を再設定'
+                      : audioSource
+                        ? '音声ファイルを変更'
+                        : '音声ファイルを選択'}
                   </button>
-                )}
+                  {(audioSource || audioMissing) && (
+                    <button
+                      type="button"
+                      className="menu-button text-xs text-red-700"
+                      onClick={() => void clearAudio()}
+                    >
+                      解除
+                    </button>
+                  )}
+                </div>
               </div>
               {usedDisplayedChords.length > 0 && (
                 <div className="mb-3 border-t pt-2">

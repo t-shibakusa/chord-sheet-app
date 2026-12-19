@@ -1,6 +1,6 @@
 import type { AnalysisResult } from '../types/api'
 import type { Song } from '../types/song'
-import { compactEstimatedChordLines } from './parser'
+import { compactEstimatedChordLines, stripInlineTimeTags } from './parser'
 
 export function createAnalysisSong(
   result: AnalysisResult,
@@ -17,8 +17,10 @@ export function createAnalysisSong(
     capo: 0,
     bpm: result.bpm,
     scrollSpeedMultiplier: 1,
-    chordProContent: compactEstimatedChordLines(
-      result.chordPro.replace(/^\{comment: 歌詞は自動推定です。内容を確認してください\}(?:\r?\n|$)/, ''),
+    chordProContent: stripInlineTimeTags(
+      compactEstimatedChordLines(
+        result.chordPro.replace(/^\{comment: 歌詞は自動推定です。内容を確認してください\}(?:\r?\n|$)/, ''),
+      ),
     ),
     revision: 1,
     deviceId: 'local',

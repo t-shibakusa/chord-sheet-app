@@ -33,12 +33,12 @@ describe('createAnalysisSong', () => {
     expect(createAnalysisSong(result, {}).chordProContent).toBe(result.chordPro)
   })
 
-  it('saves consecutive estimated chords compactly with their timestamps', () => {
+  it('saves consecutive estimated chords compactly without redundant inline chord timestamps', () => {
     const result: AnalysisResult = {
       title: '曲', artist: '', key: 'C', bpm: 120,
-      chordPro: '{time: 1}[C] |\n{time: 2}[G] |', duration: 10, segments: [],
+      chordPro: '{time: 1}[C] |\n{time: 2}[G] |\n{time: 10}{time: 8}[C]あ{time: 11}[G]い', duration: 10, segments: [],
     }
-    expect(createAnalysisSong(result, {}).chordProContent).toBe('{time: 1}[C] | {time: 2}[G] |')
+    expect(createAnalysisSong(result, {}).chordProContent).toBe('{time: 1}[C] | [G] |\n{time: 10}[C]あ[G]い')
   })
 
   it('detects changes before leaving the editor', () => {

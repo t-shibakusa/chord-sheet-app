@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compactEstimatedChordLines, parseChordPro } from './parser'
+import { compactEstimatedChordLines, hasInlineTimeTags, parseChordPro, stripInlineTimeTags } from './parser'
 
 describe('parseChordPro', () => {
   it('parses chords and lyrics', () => {
@@ -47,7 +47,7 @@ describe('parseChordPro', () => {
     expect(line.tokens[0].chord).toBe('Am')
     expect(line.tokens[0].lyric).toBe('')
   })
-  it('groups consecutive estimated chords without crossing lyrics or losing timestamps', () => {
+  it('groups consecutive estimated chords keeping only the line-head timestamp', () => {
     const input = [
       '{time: 1}[C] |',
       '{time: 2}[G] |',
@@ -59,11 +59,14 @@ describe('parseChordPro', () => {
     ].join('\n')
     const compacted = compactEstimatedChordLines(input)
     const lines = parseChordPro(compacted)
-    expect(compacted.split('\n')).toHaveLength(4)
-    expect(lines[0].tokens.map(({ chord, timestamp }) => [chord, timestamp])).toEqual([
-      ['C', 1], ['G', 2], ['Am', 3], ['F', 4],
+    expect(compacted.split('\n')).toEqual([
+      '{time: 1}[C] | [G] | [Am] | [F] |',
+      '{time: 5}[C] |',
+      '{time: 6}歌詞',
+      '{time: 7}[G] |',
     ])
-    expect(lines[0].tokens.every((token) => token.lyric === '')).toBe(true)
+    expect(lines[0].timestamp).toBe(1)
+    expect(lines[0].tokens.map((token) => token.chord)).toEqual(['C', 'G', 'Am', 'F'])
     expect(lines[1].timestamp).toBe(5)
     expect(lines[2].tokens[0].lyric).toBe('歌詞')
     expect(lines[3].timestamp).toBe(7)
@@ -122,5 +125,20 @@ describe('parseChordPro', () => {
 
     const unknown = parseChordPro('{custom_meta: value}')[0]
     expect(unknown.type).toBe('empty')
+  })
+  it('strips inline chord time tags while preserving line-head timestamps', () => {
+    const messy = [
+      '{time: 8.57}[E] | {time: 12.86}[Esus4] |',
+      '{time: 14.38}{time: 12.86}[Esus4]ぼく{time: 17.14}[E]{time: 18.57}[Esus4]はことはが',
+      '{time: 30.0}[A]そのままの行',
+    ].join('\n')
+    expect(hasInlineTimeTags(messy)).toBe(true)
+    const cleaned = stripInlineTimeTags(messy)
+    expect(cleaned).toBe([
+      '{time: 8.57}[E] | [Esus4] |',
+      '{time: 14.38}[Esus4]ぼく[E][Esus4]はことはが',
+      '{time: 30.0}[A]そのままの行',
+    ].join('\n'))
+    expect(hasInlineTimeTags(cleaned)).toBe(false)
   })
 })

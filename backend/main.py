@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -214,6 +215,43 @@ def cleanup_old_jobs(now: float | None = None) -> None:
                 job_cancels.pop(jid, None)
                 job_processes.pop(jid, None)
                 job_timestamps.pop(jid, None)
+
+
+def detect_ytdlp_js_runtimes() -> dict[str, dict[str, str]]:
+    runtimes: dict[str, dict[str, str]] = {}
+
+    deno_candidates = [shutil.which("deno")]
+    if sys.platform == "win32":
+        userprofile = os.environ.get("USERPROFILE", "")
+        if userprofile:
+            deno_candidates.append(str(Path(userprofile) / ".deno" / "bin" / "deno.exe"))
+    for candidate in deno_candidates:
+        if candidate and Path(candidate).is_file():
+            runtimes["deno"] = {"path": candidate}
+            break
+
+    node_candidates = [shutil.which("node")]
+    if sys.platform == "win32":
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        node_candidates.extend([
+            str(Path(program_files) / "nodejs" / "node.exe"),
+            str(Path(program_files_x86) / "nodejs" / "node.exe"),
+        ])
+        if local_app_data:
+            node_candidates.append(str(Path(local_app_data) / "Programs" / "nodejs" / "node.exe"))
+    for candidate in node_candidates:
+        if candidate and Path(candidate).is_file():
+            runtimes["node"] = {"path": candidate}
+            break
+
+    for extra in ("bun", "quickjs"):
+        found = shutil.which(extra)
+        if found and Path(found).is_file():
+            runtimes[extra] = {"path": found}
+
+    return runtimes or {"deno": {}}
 
 
 def write_json_atomic(path: Path, data: dict[str, Any]) -> None:
@@ -750,9 +788,9 @@ def build_estimated_chordpro(segments: list[dict[str, Any]], chords: list[tuple[
                     insertions.append((lyric_offset(segment, time_val), time_val, chord))
         line = []
         cursor = 0
-        for offset, time_val, chord in sorted(insertions):
+        for offset, _time_val, chord in sorted(insertions):
             line.append(text[cursor:offset])
-            line.append(f"{{time: {time_val}}}[{chord}]")
+            line.append(f"[{chord}]")
             cursor = offset
         line.append(text[cursor:])
         events.append((start, 1, f'{{time: {start}}}{"".join(line)}'))
@@ -911,6 +949,8 @@ def analyze_audio(
                     "outtmpl": str(cache_dir / "%(id)s.%(ext)s"),
                     "quiet": True,
                     "noplaylist": True,
+                    "js_runtimes": detect_ytdlp_js_runtimes(),
+                    "remote_components": ["ejs:github"],
                     "progress_hooks": [_progress_hook],
                 }
                 with yt_dlp.YoutubeDL(ydl_options) as ydl:

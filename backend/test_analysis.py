@@ -234,14 +234,16 @@ class AnalysisTests(unittest.TestCase):
             (2.0, "C"), (11.0, "G"), (12.0, "Am"), (15.0, "F"),
         ])
         self.assertIn("{time: 2.0}[C] |", output)
-        self.assertIn("{time: 10.0}{time: 2.0}[C]あ{time: 11.0}[G]い{time: 12.0}[Am]うえお", output)
+        self.assertIn("{time: 10.0}[C]あ[G]い[Am]うえお", output)
         self.assertIn("{time: 15.0}[F] |", output)
-        self.assertEqual(output.count("{time: 11.0}"), 1)
+        self.assertNotIn("{time: 11.0}", output)
+        self.assertNotIn("{time: 12.0}", output)
 
     def test_chord_at_line_start_and_missing_word_timing(self):
         segments = [{"start": 10.0, "end": 14.0, "text": "あいうえ", "words": []}]
         output = main.build_estimated_chordpro(segments, [(5.0, "C"), (10.0, "G"), (12.0, "Am")])
-        self.assertIn("{time: 10.0}{time: 10.0}[G]あい{time: 12.0}[Am]うえ", output)
+        self.assertIn("{time: 10.0}[G]あい[Am]うえ", output)
+        self.assertEqual(output.count("{time: 10.0}"), 1)
         self.assertEqual(output.count("{time: 5.0}"), 1)
 
     def test_image_lyrics_use_audio_times_and_keep_unmatched_lines(self):
@@ -624,6 +626,14 @@ class AnalysisTests(unittest.TestCase):
                 result = audioclear.run_chord_finder(wav, "ac_live_test", poll_interval=0.01)
                 self.assertEqual(result, (120, "G", [(0.0, "G"), (1.0, "D/F#"), (2.0, "Em7"), (3.0, "Cadd9")]))
                 self.assertEqual(delete_mock.call_count, 2)
+
+    def test_detect_ytdlp_js_runtimes_finds_node_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fake_node = Path(temp_dir) / "node.exe"
+            fake_node.write_bytes(b"")
+            with patch.object(main.shutil, "which", side_effect=lambda name: str(fake_node) if name == "node" else None):
+                runtimes = main.detect_ytdlp_js_runtimes()
+                self.assertEqual(runtimes.get("node"), {"path": str(fake_node)})
 
 
 if __name__ == "__main__":

@@ -46,13 +46,46 @@ function parseRubyText(raw: string): { lyric: string; ruby?: string; lyricSegmen
   }
 }
 
+const timeDirectiveGlobal = /\{time:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\}/gi
+const leadingTimeDirective = /^(\s*\{time:\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*\})(.*)$/i
+
+export function stripInlineTimeTags(input: string): string {
+  const newline = input.includes('\r\n') ? '\r\n' : '\n'
+  return input
+    .split(/\r?\n/)
+    .map((line) => {
+      const lead = line.match(leadingTimeDirective)
+      if (lead) {
+        return lead[1] + lead[2].replace(timeDirectiveGlobal, '')
+      }
+      return line.replace(timeDirectiveGlobal, '')
+    })
+    .join(newline)
+}
+
+export function hasInlineTimeTags(input: string): boolean {
+  return stripInlineTimeTags(input) !== input
+}
+
 export function compactEstimatedChordLines(input: string): string {
   const newline = input.includes('\r\n') ? '\r\n' : '\n'
   const lines = input.split(/\r?\n/)
   const result: string[] = []
   let group: string[] = []
   const flush = () => {
-    if (group.length) result.push(group.length === 1 ? group[0] : group.map((line, index) => index === 0 ? line.trimEnd() : line.trim()).join(' '))
+    if (group.length) {
+      result.push(
+        group.length === 1
+          ? group[0]
+          : group
+            .map((line, index) => (
+              index === 0
+                ? line.trimEnd()
+                : line.trim().replace(timeDirectiveGlobal, '').trimStart()
+            ))
+            .join(' '),
+      )
+    }
     group = []
   }
   for (const line of lines) {
