@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   accumulateScrollPixels,
   calculateScrollPixels,
+  computeTimedPlaybackEndTime,
   computeTimedScrollTop,
   estimateTimeFromScrollTop,
   extractTimedAnchors,
   findActiveTimedLine,
+  hasReachedScrollEnd,
 } from './scrollEngine'
 import { parseChordPro } from './parser'
 
@@ -107,5 +109,22 @@ describe('timed scroll synchronization', () => {
     expect(estimateTimeFromScrollTop(topAnchors, getTop, oneSecLater, 700)).toBeCloseTo(11)
     // Steady state past transition matches standard targetY - offset
     expect(computeTimedScrollTop(topAnchors, getTop, 40, 700)).toBeCloseTo(500 - 196)
+  })
+
+  it('computes playback end time with clamped tail and detects scroll bottom', () => {
+    expect(computeTimedPlaybackEndTime([])).toBeUndefined()
+    expect(computeTimedPlaybackEndTime([{ lineIndex: 0, timestamp: 5 }])).toBe(7)
+    expect(computeTimedPlaybackEndTime([
+      { lineIndex: 0, timestamp: 10 },
+      { lineIndex: 1, timestamp: 12.5 },
+    ])).toBe(15)
+    expect(computeTimedPlaybackEndTime([
+      { lineIndex: 0, timestamp: 10 },
+      { lineIndex: 1, timestamp: 25 },
+    ])).toBe(29)
+
+    expect(hasReachedScrollEnd(0, 500, 600)).toBe(true)
+    expect(hasReachedScrollEnd(398, 1000, 600)).toBe(false)
+    expect(hasReachedScrollEnd(399.5, 1000, 600)).toBe(true)
   })
 })

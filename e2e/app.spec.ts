@@ -192,4 +192,21 @@ test.describe('Chord Sheet App E2E', () => {
     await page.getByRole('button', { name: '停止', exact: true }).click()
     expect(errors).toEqual([])
   })
+
+  test('automatically stops playback when scrolling reaches the end of the song', async ({ page }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' })
+
+    await page.locator('textarea.song-editor').fill('{time: 1.0}[C]最初の行\n{time: 1.8}[G]最後の行')
+    await page.getByRole('button', { name: '表示', exact: true }).click()
+
+    await page.getByRole('button', { name: '再生', exact: true }).click()
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
+
+    // Last line at 1.8s + 1.0s tail => finishes around 1.8s after starting at 1.0s
+    await expect(page.getByRole('button', { name: '再生', exact: true })).toBeVisible({ timeout: 5000 })
+    expect(errors).toEqual([])
+  })
 })

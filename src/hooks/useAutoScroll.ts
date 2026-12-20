@@ -2,9 +2,11 @@ import { useEffect, useRef, type RefObject } from 'react'
 import {
   accumulateScrollPixels,
   calculateScrollPixels,
+  computeTimedPlaybackEndTime,
   computeTimedScrollTop,
   estimateTimeFromScrollTop,
   findActiveTimedLine,
+  hasReachedScrollEnd,
   scrollTopToTargetY,
   targetYToScrollTop,
   type TimedAnchor,
@@ -29,6 +31,7 @@ export interface AutoScrollTimedOptions {
   selectionSeq?: number
   onActiveLineChange?: (lineIndex: number | undefined) => void
   onManualPauseChange?: (paused: boolean) => void
+  onPlaybackEnd?: () => void
 }
 
 const EMPTY_ANCHORS: TimedAnchor[] = []
@@ -80,6 +83,7 @@ export function useAutoScroll(
   const mediaClockRef = timedOptions?.mediaClockRef
   const onActiveLineChange = timedOptions?.onActiveLineChange
   const onManualPauseChange = timedOptions?.onManualPauseChange
+  const onPlaybackEnd = timedOptions?.onPlaybackEnd
   const syncTimestamp = timedOptions?.syncTimestamp
   const startLineIndex = timedOptions?.startLineIndex
   const selectionSeq = timedOptions?.selectionSeq ?? 0
@@ -234,6 +238,7 @@ export function useAutoScroll(
           reportActiveLine(pendingLine)
         }
       } else if (anchors.length >= 2) {
+        const endTime = computeTimedPlaybackEndTime(anchors)
         if (virtualTimeRef.current === null) {
           virtualTimeRef.current = estimateTimeFromScrollTop(
             anchors,
@@ -242,7 +247,15 @@ export function useAutoScroll(
             target.clientHeight,
           )
         }
+        if (endTime !== undefined && virtualTimeRef.current >= endTime - 0.05) {
+          virtualTimeRef.current = anchors[0].timestamp
+          target.scrollTop = 0
+        }
         reportActiveLine(findActiveTimedLine(anchors, virtualTimeRef.current))
+      } else if (target.scrollHeight > target.clientHeight && hasReachedScrollEnd(target.scrollTop, target.scrollHeight, target.clientHeight)) {
+        target.scrollTop = 0
+        const firstLine = findLineIndexAtFocusY(target, firstTop)
+        if (firstLine !== undefined) reportActiveLine(firstLine)
       }
     } else {
       releaseWakeLock()
@@ -276,6 +289,7 @@ export function useAutoScroll(
       } else if (isPlaying) {
         if (now >= manualPauseUntilRef.current && !document.hidden) {
           if (anchors.length >= 2) {
+            const endTime = computeTimedPlaybackEndTime(anchors)
             const currentVirtual = (virtualTimeRef.current ?? anchors[0].timestamp) + (delta / 1000) * multiplier
             virtualTimeRef.current = currentVirtual
             reportActiveLine(findActiveTimedLine(anchors, currentVirtual))
@@ -290,6 +304,10 @@ export function useAutoScroll(
                 target.scrollTop += (desired - target.scrollTop) * 0.25
               }
             }
+            if (endTime !== undefined && currentVirtual >= endTime) {
+              onPlaybackEnd?.()
+              return
+            }
           } else if (target.scrollHeight > target.clientHeight) {
             const step = accumulateScrollPixels(remainingPixels, calculateScrollPixels(bpm, multiplier, delta))
             remainingPixels = step.remainder
@@ -300,6 +318,13 @@ export function useAutoScroll(
               const focusY = scrollTopToTargetY(target.scrollTop, firstTop, offset)
               reportActiveLine(findLineIndexAtFocusY(target, focusY))
             }
+            if (hasReachedScrollEnd(target.scrollTop, target.scrollHeight, target.clientHeight)) {
+              onPlaybackEnd?.()
+              return
+            }
+          } else {
+            onPlaybackEnd?.()
+            return
           }
         } else {
           remainingPixels = 0
@@ -327,5 +352,5 @@ export function useAutoScroll(
       reportManualPause(false)
       releaseWakeLock()
     }
-  }, [targetRef, isPlaying, bpm, multiplier, visible, anchors, mediaClockRef, onActiveLineChange, onManualPauseChange])
+  }, [targetRef, isPlaying, bpm, multiplier, visible, anchors, mediaClockRef, onActiveLineChange, onManualPauseChange, onPlaybackEnd])
 }

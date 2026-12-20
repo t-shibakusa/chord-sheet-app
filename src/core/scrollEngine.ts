@@ -143,3 +143,18 @@ export function estimateTimeFromScrollTop(
   }
   return measured[measured.length - 1].timestamp
 }
+
+export function computeTimedPlaybackEndTime(anchors: TimedAnchor[]): number | undefined {
+  if (anchors.length === 0) return undefined
+  const last = anchors[anchors.length - 1]
+  if (anchors.length === 1) return last.timestamp + 2
+  const prev = anchors[anchors.length - 2]
+  const lastSpan = Math.max(0, last.timestamp - prev.timestamp)
+  const tail = Math.min(4, Math.max(1, lastSpan))
+  return last.timestamp + tail
+}
+
+export function hasReachedScrollEnd(scrollTop: number, scrollHeight: number, clientHeight: number): boolean {
+  if (scrollHeight <= clientHeight + 1) return true
+  return scrollTop >= scrollHeight - clientHeight - 1
+}

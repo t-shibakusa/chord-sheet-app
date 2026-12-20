@@ -1406,6 +1406,10 @@ function App() {
     },
   })
 
+  const handlePlaybackEnd = useCallback(() => {
+    setPlaying(false)
+  }, [setPlaying])
+
   useAutoScroll(viewerRef, isPlaying, song.bpm, scrollSpeedMultiplier, mode !== 'edit', {
     anchors: timedAnchors,
     mediaClockRef,
@@ -1414,6 +1418,7 @@ function App() {
     selectionSeq,
     onActiveLineChange: handleActiveLineChange,
     onManualPauseChange: setManualScrollPaused,
+    onPlaybackEnd: handlePlaybackEnd,
   })
 
   const renderChordGroup = (group: (typeof CHORD_GROUPS)[number]) => (
@@ -2233,7 +2238,10 @@ function App() {
                       src={audioUrl}
                       onPlay={(event) => updateMediaClock(event.currentTarget.currentTime, true)}
                       onPause={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
-                      onEnded={(event) => updateMediaClock(event.currentTarget.currentTime, false)}
+                      onEnded={(event) => {
+                        updateMediaClock(event.currentTarget.currentTime, false)
+                        setPlaying(false)
+                      }}
                       onTimeUpdate={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
                       onSeeked={(event) => updateMediaClock(event.currentTarget.currentTime, !event.currentTarget.paused)}
                       onError={() => {
