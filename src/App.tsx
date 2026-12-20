@@ -4,7 +4,7 @@ import { compactEstimatedChordLines, hasInlineTimeTags, parseChordPro, stripInli
 import { extractYouTubeVideoId } from './core/youtube'
 import { seekAudio } from './core/mediaPlayback'
 import { transposeChord } from './core/transpose'
-import { CHORD_GROUPS, getChordVoicings, ROOTS } from './core/chordDict'
+import { CHORD_GROUPS, COMMON_SLASH_CHORDS, getChordVoicings, ROOTS } from './core/chordDict'
 import { parseImportedSong, sanitizeFilename, saveTextFile, serializeSong } from './core/fileFormat'
 import { copySongBackup, parseSongBackup, serializeSongBackup, type SongBackup } from './core/songBackup'
 import { childrenOf, materializeLibrary } from './core/library'
@@ -1041,6 +1041,7 @@ function App() {
   }
 
   const insertChord = (chord: string) => {
+    selectChord(chord)
     const textarea = textareaRef.current
     const insertion = `[${chord}]`
     if (!textarea) {
@@ -1428,16 +1429,20 @@ function App() {
         setOpenChordGroup(openChordGroup === group.label ? undefined : group.label)
       }}>{group.label}</summary>
       <div className="mt-2 flex max-w-sm flex-wrap gap-1">
-        {group.chords.map((chord) => (
-          <button
-            key={chord}
-            type="button"
-            className="chord-button px-2 py-1 text-sm font-semibold"
-            onClick={() => insertChord(chordBass ? `${chord}/${chordBass}` : chord)}
-          >
-            {chord}
-          </button>
-        ))}
+        {group.chords.map((chord) => {
+          const root = /^([A-G][#b]?)/.exec(chord)?.[1]
+          const target = chordBass && root !== chordBass ? `${chord}/${chordBass}` : chord
+          return (
+            <button
+              key={chord}
+              type="button"
+              className="chord-button px-2 py-1 text-sm font-semibold"
+              onClick={() => insertChord(target)}
+            >
+              {target}
+            </button>
+          )
+        })}
       </div>
     </details>
   )
@@ -2044,6 +2049,24 @@ function App() {
                     </select>
                   </label>
                   {BASIC_CHORD_GROUPS.map(renderChordGroup)}
+                  <details open={openChordGroup === '分数'} className="chord-group p-2">
+                    <summary className="cursor-pointer text-sm" onClick={(event) => {
+                      event.preventDefault()
+                      setOpenChordGroup(openChordGroup === '分数' ? undefined : '分数')
+                    }}>分数</summary>
+                    <div className="mt-2 flex max-w-sm flex-wrap gap-1">
+                      {COMMON_SLASH_CHORDS.map((chord) => (
+                        <button
+                          key={chord}
+                          type="button"
+                          className="chord-button px-2 py-1 text-sm font-semibold"
+                          onClick={() => insertChord(chord)}
+                        >
+                          {chord}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
                   <button
                     type="button"
                     className="menu-button py-1.5"
