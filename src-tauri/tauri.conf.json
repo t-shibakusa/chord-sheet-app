@@ -42,6 +42,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "compression": "zlib"
+      }
+    },
     "android": {
       "debugApplicationIdSuffix": ".debug"
     }
